@@ -60,6 +60,8 @@ python backend/run.py 8000
 | 配置后台 | `/admin` | 设备、点位、报警、日志、设置 |
 | 健康检查 | `/health` | 运维探活用 |
 
+> 仓库：<https://github.com/liuyimr/ne-view> · 问题反馈请走 [Issues](../../issues) · 安全问题请发邮件（见 [SECURITY.md](SECURITY.md)）
+
 ## 二、功能
 
 - **组件库**：数值卡、趋势曲线、仪表盘、环形图、柱状图、数据表格、状态灯、报警列表、控制组件、文字标题。

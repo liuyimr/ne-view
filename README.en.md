@@ -58,6 +58,8 @@ python backend/run.py 8000
 | Admin | `/admin` | devices, tags, alarms, audit log, settings |
 | Health | `/health` | liveness probe |
 
+> Repo: <https://github.com/liuyimr/ne-view> · Please use [Issues](../../issues) for bugs · Report security problems by email (see [SECURITY.md](SECURITY.md))
+
 ## 2. Features
 
 - **Widget library**: value card, trend chart, gauge, donut, bar chart, data table, status lamp, alarm list, control widget, text heading.

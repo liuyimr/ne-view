@@ -2,8 +2,8 @@
 (function () {
   const { createApp } = Vue;
 
-  /* 开源仓库地址：发布后填这里，「关于」页会显示成链接 */
-  const REPO_URL = '';
+  /* 开源仓库地址：「关于」页会显示成链接 */
+  const REPO_URL = 'https://github.com/liuyimr/ne-view';
 
   const TYPE_OPTIONS = [
     { value: 'auto', label: '自动（按地址判断）' },
