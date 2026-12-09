@@ -25,6 +25,13 @@ jobs:
           if (-not $v) { $v = "1.2.0" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      # 必须用 3.13 装依赖：轮子按解释器 ABI 打（cp313），否则装进 3.13 嵌入式运行时会导致
+      # pydantic_core / websockets 这类含编译扩展的包导入失败。
+      - name: 准备 Python 3.13（只用于 pip 装依赖）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: 下载 embeddable Python 3.13
         shell: pwsh
         run: |
@@ -44,12 +51,12 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --target runtime\Lib\site-packages -r backend\requirements.txt
+          python -m pip install --only-binary :all: --target runtime\Lib\site-packages -r backend\requirements.txt
 
       - name: 简要自检（运行时能否加载依赖）
         shell: pwsh
         run: |
-          .\runtime\python.exe -c "import fastapi, uvicorn, pymodbus, serial, sqlite3; print('runtime ok')"
+          .\runtime\python.exe -c "import sys, fastapi, uvicorn, pydantic_core, pymodbus, serial, sqlite3; print(sys.version); print('runtime ok')"
 
       - name: 打包便携包
         shell: pwsh
