@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NE 工业数据大屏</title>
+<link rel="icon" type="image/svg+xml" href="/img/favicon.svg">
+<link rel="stylesheet" href="/css/theme.css">
+<style>
+  [v-cloak] { display: none; }
+  .kpi-label { display:flex; align-items:center; justify-content:space-between; font-size:13px; color:#8fb0d4; letter-spacing:.5px; margin-bottom:10px; }
+  .kpi-label span { font-size:11px; color:#5f7d9e; }
+  .kpi-body { padding: 0 16px; display:flex; flex-direction:column; justify-content:center; }
+  .kpi-accent { position:absolute; left:0; top:16px; bottom:16px; width:3px; border-radius:0 3px 3px 0; opacity:.95; }
+  .loading { position:absolute; inset:0; display:grid; place-items:center; color:#5f7d9e; font-size:14px; letter-spacing:2px; z-index:9; }
+
+  /* ---------- 登录态 ---------- */
+  .hd-right { display:flex; align-items:center; gap:18px; justify-content:flex-end; }
+  .auth-chip {
+    display:flex; align-items:center; gap:7px; height:30px; padding:0 12px; border-radius:15px; cursor:pointer;
+    font-size:12px; color:#8fb0d4; background:rgba(56,189,248,.06); border:1px solid rgba(56,189,248,.16);
+    transition:.18s; white-space:nowrap; font-family:inherit;
+  }
+  .auth-chip:hover { color:#bfe9ff; border-color:rgba(56,189,248,.42); background:rgba(56,189,248,.12); }
+  .auth-chip.on { color:#5eead4; border-color:rgba(94,234,212,.38); background:rgba(94,234,212,.08); }
+  .auth-chip svg { width:13px; height:13px; }
+
+  /* ---------- 可写标记 ---------- */
+  .panel[data-writable="1"] { cursor:pointer; }
+  .panel[data-writable="1"]:hover { outline:1px solid rgba(56,189,248,.35); outline-offset:-1px; }
+  .wri-mark {
+    position:absolute; right:10px; bottom:8px; font-size:10px; color:#5f7d9e; letter-spacing:.5px;
+    display:flex; align-items:center; gap:4px; opacity:.75;
+  }
+  .td-writable { cursor:pointer; }
+  .td-writable .pen { color:#38bdf8; margin-left:6px; font-size:11px; opacity:.85; }
+  .td-writable:hover { color:#7dd3fc; }
+
+  /* ---------- 控制面板组件 ---------- */
+  .ctl-list { padding:6px 12px 10px; display:flex; flex-direction:column; justify-content:space-evenly; gap:2px; height:100%; box-sizing:border-box; }
+  .ctl-row {
+    display:grid; grid-template-columns:1fr 132px 82px; align-items:center; gap:10px;
+    padding:9px 2px; border-bottom:1px dashed rgba(56,189,248,.1);
+  }
+  .ctl-row:last-child { border-bottom:none; }
+  .ctl-name { font-size:13px; color:#c7dcf0; display:flex; flex-direction:column; gap:2px; }
+  .ctl-name em { font-size:10px; color:#5f7d9e; font-style:normal; }
+  .ctl-val { font-family:Bahnschrift, DIN Alternate, sans-serif; font-size:17px; color:#eafcff; text-align:right; }
+  .ctl-val span { font-size:10px; color:#5f7d9e; margin-left:3px; }
+  .ctl-act { text-align:right; }
+  .sw {
+    width:52px; height:26px; border-radius:13px; border:1px solid rgba(56,189,248,.25); padding:0;
+    background:rgba(15,38,62,.9); position:relative; cursor:pointer; transition:.18s;
+  }
+  .sw i { position:absolute; top:2px; left:2px; width:20px; height:20px; border-radius:50%; background:#3f5f80; transition:.18s; }
+  .sw.on { background:rgba(34,211,238,.28); border-color:rgba(34,211,238,.6); }
+  .sw.on i { left:28px; background:#22d3ee; box-shadow:0 0 10px rgba(34,211,238,.8); }
+  .btn-mini {
+    height:26px; padding:0 12px; border-radius:6px; cursor:pointer; font-size:12px; font-family:inherit;
+    color:#bfe9ff; background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.3);
+  }
+  .btn-mini:hover { background:rgba(56,189,248,.22); }
+
+  /* ---------- 弹层 ---------- */
+  .mk {
+    position:absolute; inset:0; z-index:40; display:grid; place-items:center;
+    background:rgba(3,9,18,.66); backdrop-filter:blur(3px);
+  }
+  .dlg {
+    width:420px; border-radius:12px; overflow:hidden;
+    background:linear-gradient(180deg, #0e1e33, #0a1626);
+    border:1px solid rgba(56,189,248,.28);
+    box-shadow:0 24px 60px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.02) inset;
+  }
+  .dlg-hd {
+    display:flex; align-items:center; justify-content:space-between;
+    padding:14px 18px; font-size:14px; color:#eafcff; letter-spacing:.5px;
+    border-bottom:1px solid rgba(56,189,248,.14); background:rgba(56,189,248,.05);
+  }
+  .dlg-hd i { cursor:pointer; color:#5f7d9e; font-style:normal; font-size:18px; line-height:1; padding:0 2px; }
+  .dlg-hd i:hover { color:#f43f5e; }
+  .dlg-bd { padding:18px; display:flex; flex-direction:column; gap:10px; }
+  .dlg-bd label { font-size:12px; color:#8fb0d4; }
+  .dlg-bd input[type=text], .dlg-bd input[type=password] {
+    height:38px; padding:0 12px; border-radius:7px; font-size:14px; font-family:inherit;
+    background:rgba(8,20,36,.9); border:1px solid rgba(56,189,248,.22); color:#eafcff; outline:none;
+  }
+  .dlg-bd input:focus { border-color:rgba(56,189,248,.65); box-shadow:0 0 0 3px rgba(56,189,248,.12); }
+  .dlg-bd .chk { display:flex; align-items:center; gap:8px; font-size:12px; color:#7d97b8; margin-top:2px; }
+  .dlg-info { font-size:12px; color:#7d97b8; line-height:1.6; }
+  .dlg-info b { color:#bfe9ff; font-weight:600; }
+  .dlg-err { font-size:12px; color:#fda4af; min-height:16px; }
+  .setter { display:grid; grid-template-columns:46px 1fr 46px; gap:8px; }
+  .setter button {
+    height:46px; border-radius:8px; cursor:pointer; font-size:20px; line-height:1; font-family:inherit;
+    color:#bfe9ff; background:rgba(56,189,248,.1); border:1px solid rgba(56,189,248,.24);
+  }
+  .setter button:hover { background:rgba(56,189,248,.2); }
+  .setter input {
+    height:46px; text-align:center; border-radius:8px; font-size:22px; font-family:Bahnschrift, DIN Alternate, sans-serif;
+    background:rgba(8,20,36,.9); border:1px solid rgba(56,189,248,.3); color:#eafcff; outline:none;
+  }
+  .setter input:focus { border-color:rgba(56,189,248,.7); }
+  .setter input::-webkit-outer-spin-button, .setter input::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+  .setter input { -moz-appearance:textfield; }
+  .seg { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .seg button {
+    height:52px; border-radius:9px; cursor:pointer; font-size:15px; font-family:inherit;
+    color:#8fb0d4; background:rgba(8,20,36,.9); border:1px solid rgba(56,189,248,.22); transition:.16s;
+  }
+  .seg button.on {
+    color:#04121f; font-weight:600; border-color:transparent;
+    background:linear-gradient(135deg, #67e8f9, #38bdf8); box-shadow:0 6px 18px rgba(56,189,248,.28);
+  }
+  .seg button.on.stop { background:linear-gradient(135deg, #fda4af, #f43f5e); color:#2b0510; box-shadow:0 6px 18px rgba(244,63,94,.25); }
+  .dlg-ft { display:flex; justify-content:flex-end; gap:10px; padding:14px 18px; border-top:1px solid rgba(56,189,248,.12); }
+  .btn {
+    height:36px; padding:0 20px; border-radius:7px; cursor:pointer; font-size:13px; font-family:inherit;
+    color:#04121f; font-weight:600; border:none;
+    background:linear-gradient(135deg, #67e8f9, #38bdf8); box-shadow:0 6px 18px rgba(56,189,248,.28);
+  }
+  .btn[disabled] { opacity:.55; cursor:not-allowed; }
+  .btn.ghost { background:transparent; color:#8fb0d4; border:1px solid rgba(56,189,248,.24); box-shadow:none; font-weight:400; }
+  .btn.ghost:hover { color:#bfe9ff; }
+  .dlg .hint { font-size:12px; min-height:16px; color:#7d97b8; }
+  .dlg .hint.ok { color:#5eead4; }
+  .dlg .hint.err { color:#fda4af; }
+
+  /* ---------- 提示条 ---------- */
+  .toasts { position:absolute; left:50%; bottom:34px; transform:translateX(-50%); z-index:50; display:flex; flex-direction:column; gap:8px; align-items:center; }
+  .toast {
+    padding:10px 20px; border-radius:8px; font-size:13px; color:#eafcff;
+    background:rgba(10,24,40,.95); border:1px solid rgba(56,189,248,.3); box-shadow:0 10px 30px rgba(0,0,0,.5);
+  }
+  .toast.ok { border-color:rgba(94,234,212,.5); color:#a7f3d0; }
+  .toast.err { border-color:rgba(244,63,94,.5); color:#fecdd3; }
+
+  /* ---------- 纯文字组件 ---------- */
+  .panel.no-frame { background:none; border:none; box-shadow:none; backdrop-filter:none; overflow:visible; }
+  .panel.no-frame::before, .panel.no-frame::after { display:none; }
+  .txt-w { height:100%; display:flex; flex-direction:column; justify-content:center; gap:6px; }
+  .txt-main { font-weight:700; letter-spacing:2px; line-height:1.15;
+    background:linear-gradient(180deg,#fff 10%,#8fe8ff 70%,#38bdf8 100%);
+    -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .txt-sub { font-size:13px; letter-spacing:3px; color:#7d97b8; font-family:var(--num-font); }
+
+  /* ---------- 多屏切换（贴底细条，不遮底部组件内容） ---------- */
+  .pager {
+    position:absolute; left:50%; bottom:4px; transform:translateX(-50%); z-index:20;
+    display:flex; align-items:center; gap:4px; padding:3px; border-radius:999px;
+    background:rgba(6,16,30,.62); border:1px solid rgba(56,189,248,.18);
+    backdrop-filter:blur(8px); box-shadow:0 6px 20px rgba(0,0,0,.4);
+    transition:opacity .35s, transform .35s; opacity:.72;
+  }
+  .pager:hover { opacity:1; }
+  .pager.hide { opacity:0; transform:translate(-50%, 10px); pointer-events:none; }
+  .pager button {
+    height:24px; padding:0 12px; border-radius:999px; cursor:pointer; font-family:inherit; font-size:11.5px;
+    color:#8fb0d4; background:transparent; border:1px solid transparent; letter-spacing:.5px; white-space:nowrap;
+  }
+  .pager button:hover { color:#bfe9ff; background:rgba(56,189,248,.1); }
+  .pager button.on { color:#04121f; font-weight:600; background:linear-gradient(135deg,#67e8f9,#38bdf8);
+    box-shadow:0 3px 10px rgba(56,189,248,.3); }
+</style>
+</head>
+<body>
+<div id="app" v-cloak>
+  <div class="stage" :style="{ transform: `translate(-50%, -50%) scale(${scale})` }">
+
+    <header class="hd">
+      <div class="hd-left">
+        <div class="logo" v-if="!logoOk">NE</div>
+        <img v-if="logoOk" class="hd-logo" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        <div class="hd-tag">
+          <span class="dot" :class="{ off: onlineCount === 0 }"></span>
+          {{ onlineCount }} / {{ devices.length }} 台设备在线
+        </div>
+      </div>
+
+      <div class="hd-center">
+        <div class="hd-title">{{ title }}</div>
+        <div class="hd-sub">{{ subtitle }}</div>
+      </div>
+
+      <div class="hd-right">
+        <button class="auth-chip" :class="{ on: !!authToken }" @click="authToken ? logout() : openLogin()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="10" width="16" height="10" rx="2"></rect>
+            <path v-if="authToken" d="M8 10V7a4 4 0 0 1 7-2.6"></path>
+            <path v-else d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+          </svg>
+          <span>{{ authToken ? authUser + ' · 点击退出' : '操作登录' }}</span>
+        </button>
+        <div class="hd-clock">
+          <div class="t">{{ clock }}</div>
+          <div class="d">{{ dateText }} · {{ connected ? '实时链路正常' : '链路重连中' }}</div>
+        </div>
+      </div>
+    </header>
+
+    <main class="grid">
+      <section v-for="w in widgets" :key="w.id" class="panel" :class="{ 'no-frame': w.type === 'text' }" :style="pos(w)"
+               :data-writable="writableTagOf(w) ? '1' : '0'"
+               @click="writableTagOf(w) && askWrite(writableTagOf(w))">
+
+        <!-- 纯文字 -->
+        <div v-if="w.type === 'text'" class="txt-w">
+          <div class="txt-main" :style="{ fontSize: (w.options.font || 34) + 'px', color: w.options.color || '#eafcff' }">{{ w.title }}</div>
+          <div v-if="w.subtitle" class="txt-sub">{{ w.subtitle }}</div>
+        </div>
+
+        <!-- 数字卡片 -->
+        <div v-else-if="w.type === 'kpi'" class="panel-bd kpi-body">
+          <span class="kpi-accent" :style="{ background: w.options.color || '#22d3ee', boxShadow: '0 0 14px ' + (w.options.color || '#22d3ee') }"></span>
+          <div class="kpi-label">{{ w.title }}<span>{{ w.subtitle }}</span></div>
+          <div class="kpi-value" :class="{ alarm: isAlarmCard(w) && kpiValue(w) > 0 }" :style="kpiStyle(w)">
+            <span>{{ fmt(kpiValue(w), w.options.decimals ?? 0) }}</span>
+            <em>{{ w.options.unit || '' }}</em>
+          </div>
+          <div v-if="writableTagOf(w)" class="wri-mark">✎ 点击写值</div>
+        </div>
+
+        <!-- 其它组件 -->
+        <template v-else>
+          <div class="panel-hd">
+            <div class="panel-title"><i></i>{{ w.title }}</div>
+            <div class="panel-sub">{{ w.subtitle }}</div>
+          </div>
+
+          <div class="panel-bd"
+               :class="{ flush: ['table','alarms','status','control'].includes(w.type) }">
+
+            <v-chart v-if="w.type === 'line'" :option="lineOption(w)"></v-chart>
+            <v-chart v-else-if="w.type === 'bar'" :option="barOption(w)"></v-chart>
+            <v-chart v-else-if="w.type === 'pie'" :option="pieOption(w)"></v-chart>
+            <v-chart v-else-if="w.type === 'gauge'" :option="gaugeOption(w)"></v-chart>
+
+            <div v-else-if="w.type === 'table'" class="tbl-scroll">
+              <table class="tbl">
+                <thead>
+                  <tr><th style="width:46%">点位</th><th style="width:26%">设备</th><th style="width:18%;text-align:right">数值</th><th style="width:10%">状态</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="t in w.tags.slice(0, rowLimit(w)).map(tagOf).filter(Boolean)" :key="t.id">
+                    <td>{{ t.name }}</td>
+                    <td style="color:#7d97b8">{{ deviceName(t.device_id) }}</td>
+                    <td class="num td-writable" :class="{ 'td-writable': t.writable }"
+                        @click.stop="t.writable && askWrite(t)">
+                      {{ fmt(valOf(t.id), t.decimals ?? 1) }}<span style="color:#5f7d9e;font-size:11px"> {{ t.unit }}</span>
+                      <span v-if="t.writable" class="pen">✎</span>
+                    </td>
+                    <td><span class="dot" :class="{ off: quality(t.id) !== 'good' }" style="display:inline-block"></span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 点位控制：可写点位的开关 / 设定 -->
+            <div v-else-if="w.type === 'control'" class="ctl-list">
+              <div v-if="!ctrlTags(w).length" class="empty">该组件还没有绑定“可写”点位</div>
+              <div v-for="t in ctrlTags(w).slice(0, ctrlRows(w))" :key="t.id" class="ctl-row">
+                <div class="ctl-name">{{ t.name }}<em>{{ deviceName(t.device_id) }} · {{ t.address }}</em></div>
+                <div class="ctl-val">{{ fmt(valOf(t.id), t.decimals ?? 0) }}<span>{{ t.unit }}</span></div>
+                <div class="ctl-act">
+                  <button v-if="isBoolTag(t)" class="sw" :class="{ on: valOf(t.id) === true || valOf(t.id) === 1 }"
+                          @click.stop="toggleBool(t)"><i></i></button>
+                  <button v-else class="btn-mini" @click.stop="askWrite(t)">设定</button>
+                </div>
+              </div>
+            </div>
+
+            <div v-else-if="w.type === 'alarms'" class="alarm-list" style="padding:10px 12px">
+              <div v-if="!alarmList.length" class="empty empty-ok">✓ 当前无活动报警</div>
+              <div v-for="a in alarmList.slice(0, alarmRows(w))" :key="a.id" class="alarm-item" :class="a.level">
+                <span class="lv">{{ levelText(a.level) }}</span>
+                <span class="msg">{{ a.message }}</span>
+                <span class="tm">{{ hhmmss(a.ts) }}</span>
+              </div>
+            </div>
+
+            <div v-else-if="w.type === 'status'" class="dev-strip" style="padding:0 2px">
+              <div v-for="d in devices" :key="d.id" class="dev-chip" :class="{ err: devState[d.id]?.status !== 'online' }">
+                <div class="nm">{{ d.name }}</div>
+                <div class="st">
+                  <span class="dot" :class="{ off: devState[d.id]?.status !== 'online' }"></span>
+                  {{ devState[d.id]?.latency ? devState[d.id].latency + ' ms' : (devState[d.id]?.status === 'online' ? '在线' : '离线') }}
+                  · {{ devState[d.id]?.points || 0 }} 点
+                </div>
+              </div>
+            </div>
+
+            <div v-else class="empty">未支持的组件类型：{{ w.type }}</div>
+          </div>
+        </template>
+      </section>
+    </main>
+
+    <!-- 多屏切换 -->
+    <nav v-if="screens.length > 1" class="pager" :class="{ hide: pagerHidden }" @mouseenter="revealPager">
+      <button v-for="s in screens" :key="s.id" :class="{ on: s.id === screenId }"
+              @click="loadScreen(s.id)">{{ screenLabel(s) }}</button>
+    </nav>
+
+    <div v-if="!widgets.length" class="loading">正在加载大屏配置…</div>
+
+    <!-- 操作登录 -->
+    <div v-if="showLogin" class="mk" @click.self="showLogin = false">
+      <div class="dlg">
+        <div class="dlg-hd"><span>操作登录</span><i @click="showLogin = false">×</i></div>
+        <div class="dlg-bd">
+          <label>账号</label>
+          <input type="text" v-model="loginForm.username" @keyup.enter="doLogin">
+          <label>密码</label>
+          <input type="password" v-model="loginForm.password" @keyup.enter="doLogin">
+          <label class="chk"><input type="checkbox" v-model="loginForm.remember"> 30 天内免登录（大屏一体机）</label>
+          <div class="dlg-err">{{ loginErr }}</div>
+        </div>
+        <div class="dlg-ft">
+          <button class="btn ghost" @click="showLogin = false">取消</button>
+          <button class="btn" :disabled="loginBusy" @click="doLogin">{{ loginBusy ? '登录中…' : '登录' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 写值 -->
+    <div v-if="writeDlg.open" class="mk" @click.self="closeWrite">
+      <div class="dlg">
+        <div class="dlg-hd"><span>写入 · {{ writeDlg.tag.name }}</span><i @click="closeWrite">×</i></div>
+        <div class="dlg-bd">
+          <div class="dlg-info">
+            <b>{{ writeDlg.tag.address }}</b> · {{ deviceName(writeDlg.tag.device_id) }}<br>
+            当前值：<b>{{ fmt(valOf(writeDlg.tag.id), writeDlg.tag.decimals ?? 1) }} {{ writeDlg.tag.unit }}</b>
+          </div>
+          <div v-if="writeDlg.tag && isBoolTag(writeDlg.tag)" class="seg">
+            <button :class="{ on: Number(writeDlg.value) === 1 }" @click="writeDlg.value = '1'">运行 / 置 1</button>
+            <button class="stop" :class="{ on: Number(writeDlg.value) === 0 }" @click="writeDlg.value = '0'">停止 / 置 0</button>
+          </div>
+          <div v-else class="setter">
+            <button @click="stepValue(-1)">−</button>
+            <input type="number" v-model="writeDlg.value" ref="setterInput" @keyup.enter="submitWrite">
+            <button @click="stepValue(1)">+</button>
+          </div>
+          <div class="hint" :class="writeDlg.state">{{ writeDlg.msg }}</div>
+        </div>
+        <div class="dlg-ft">
+          <button class="btn ghost" @click="closeWrite">取消</button>
+          <button class="btn" :disabled="writeDlg.busy" @click="submitWrite">{{ writeDlg.busy ? '下发中…' : '下发' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toasts">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">{{ t.msg }}</div>
+    </div>
+  </div>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/vendor/echarts.min.js"></script>
+<script src="/js/screen.js"></script>
+</body>
+</html>

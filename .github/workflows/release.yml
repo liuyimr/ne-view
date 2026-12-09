@@ -1,0 +1,77 @@
+name: release
+
+# 打 tag（如 v1.2.0）时自动构建 Windows 便携包并发布到 Releases。
+# 便携包 = 源码 + 便携 Python 3.13 (embeddable) + 依赖，用户解压双击 start.bat 即可用。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          if (-not $v) { $v = "1.2.0" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: 下载 embeddable Python 3.13
+        shell: pwsh
+        run: |
+          $py = "3.13.11"
+          $url = "https://www.python.org/ftp/python/$py/python-$py-embed-amd64.zip"
+          Invoke-WebRequest $url -OutFile embed.zip
+          New-Item -ItemType Directory runtime | Out-Null
+          Expand-Archive embed.zip -DestinationPath runtime -Force
+          Remove-Item embed.zip
+          # 允许加载 site-packages
+          "python313.zip`n.`nLib\site-packages`nimport site" |
+            Set-Content runtime\python313._pth -Encoding ASCII
+          New-Item -ItemType Directory runtime\Lib\site-packages -Force | Out-Null
+          Invoke-WebRequest "https://raw.githubusercontent.com/python/cpython/v$py/LICENSE" -OutFile runtime\LICENSE.txt
+
+      - name: 安装依赖到 runtime
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --target runtime\Lib\site-packages -r backend\requirements.txt
+
+      - name: 简要自检（运行时能否加载依赖）
+        shell: pwsh
+        run: |
+          .\runtime\python.exe -c "import fastapi, uvicorn, pymodbus, serial, sqlite3; print('runtime ok')"
+
+      - name: 打包便携包
+        shell: pwsh
+        run: |
+          .\scripts\build-portable.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ne-view-portable
+          path: |
+            dist/*.zip
+            dist/*.sha256
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: NE-View v${{ steps.ver.outputs.version }}
+          body_path: CHANGELOG.md
+          files: |
+            dist/*.zip
+            dist/*.sha256
+          draft: false
+          prerelease: false

@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NE 数据大屏 · 配置后台</title>
+<link rel="icon" type="image/svg+xml" href="/img/favicon.svg">
+<link rel="stylesheet" href="/css/theme.css">
+<link rel="stylesheet" href="/css/admin.css">
+<style>[v-cloak]{display:none}</style>
+</head>
+<body>
+<div id="app" v-cloak>
+
+  <!-- ================= 登录 ================= -->
+  <div v-if="!token" class="login-wrap">
+    <div class="login-box">
+      <div class="brand">
+        <div v-if="!logoOk" class="logo">NE</div>
+        <img v-else class="brand-logo" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        <div><b>NE 数据大屏</b><small>ADMIN CONSOLE</small></div>
+      </div>
+      <h2>登录配置后台</h2>
+      <p>默认账号 admin ／ admin123，登录后请及时修改</p>
+      <div class="field">
+        <label>用户名</label>
+        <input v-model="login.username" placeholder="admin" @keyup.enter="doLogin">
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input type="password" v-model="login.password" placeholder="••••••" @keyup.enter="doLogin">
+      </div>
+      <button class="btn primary" style="width:100%;justify-content:center" :disabled="logging" @click="doLogin">
+        {{ logging ? '登录中…' : '登 录' }}
+      </button>
+    </div>
+  </div>
+
+  <!-- ================= 主体 ================= -->
+  <div v-else class="app">
+    <aside class="side">
+      <div class="brand">
+        <div v-if="!logoOk" class="logo">NE</div>
+        <img v-else class="brand-logo" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        <div><b>NE 数据大屏</b><small>ADMIN CONSOLE</small></div>
+      </div>
+      <nav class="nav">
+        <div v-for="m in menus" :key="m.key" class="nav-item" :class="{ active: view === m.key }" @click="go(m.key)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path v-for="(p, i) in m.icon" :key="i" :d="p"></path>
+          </svg>{{ m.name }}
+        </div>
+      </nav>
+      <div class="side-foot">
+        <div>v1.2.0 · {{ info.python || '' }}</div>
+        <div>运行 {{ uptimeText }}</div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <div class="topbar">
+        <div class="row">
+          <h1>{{ currentMenu.name }}</h1>
+          <span class="sub">{{ menuHint }}</span>
+        </div>
+        <div class="row">
+          <span class="badge" :class="onlineDevices ? 'on' : 'err'">
+            {{ onlineDevices }} / {{ devices.length }} 设备在线
+          </span>
+          <a class="btn sm" href="/" target="_blank">打开大屏 ↗</a>
+          <button class="btn sm" @click="logout">退出</button>
+        </div>
+      </div>
+
+      <div class="content">
+
+        <!-- ============ 概览 ============ -->
+        <div v-if="view === 'overview'">
+          <div class="stat-row">
+            <div class="stat"><div class="k">在线设备</div><div class="v">{{ onlineDevices }}<span class="u">/ {{ devices.length }}</span></div></div>
+            <div class="stat"><div class="k">采集点位</div><div class="v">{{ tags.length }}<span class="u">个</span></div></div>
+            <div class="stat"><div class="k">活动报警</div><div class="v" :style="{ color: activeAlarms.length ? '#fda4af' : '#6ee7b7' }">{{ activeAlarms.length }}<span class="u">条</span></div></div>
+            <div class="stat"><div class="k">历史数据量</div><div class="v">{{ (info.history_rows || 0).toLocaleString() }}<span class="u">条</span></div></div>
+          </div>
+
+          <div class="dev-grid">
+            <div v-for="d in devices" :key="d.id" class="dev-card">
+              <div class="t">
+                <span>{{ d.name }}</span>
+                <span class="badge" :class="statusClass(d)">{{ statusText(d) }}</span>
+              </div>
+              <div class="meta">
+                <span>{{ driverName(d.driver) }}</span>
+                <span>{{ addressOf(d) }}</span>
+              </div>
+              <div class="meta">
+                <span>{{ d.tag_count }} 点位</span>
+                <span v-if="d.latency !== null && d.latency !== undefined">延迟 {{ d.latency }} ms</span>
+                <span v-else>—</span>
+              </div>
+              <div v-if="d.runtime_error" class="meta" style="color:#fda4af;display:block">{{ d.runtime_error }}</div>
+            </div>
+          </div>
+
+          <div class="card mt12">
+            <div class="card-hd"><h3>活动报警</h3><span class="hint">按等级排序</span></div>
+            <table class="data">
+              <thead><tr><th style="width:80px">等级</th><th>内容</th><th style="width:120px">设备</th><th style="width:150px">时间</th></tr></thead>
+              <tbody>
+                <tr v-if="!activeAlarms.length"><td colspan="4" class="empty-row">✓ 当前没有活动报警</td></tr>
+                <tr v-for="a in activeAlarms" :key="a.id">
+                  <td><span class="badge" :class="a.level === 'hihi' || a.level === 'high' ? 'err' : 'info'">{{ levelText(a.level) }}</span></td>
+                  <td>{{ a.message }}</td>
+                  <td class="muted">{{ a.device_name }}</td>
+                  <td class="mono muted">{{ fmtTime(a.ts) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ============ 设备 ============ -->
+        <div v-if="view === 'devices'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>设备列表</h3>
+              <div class="row">
+                <span class="hint">支持 S7 / 三菱 MC / Modbus / 欧姆龙 FINS / OPC UA</span>
+                <button class="btn primary" @click="openDevice()">+ 新增设备</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead>
+                <tr>
+                  <th style="width:230px">设备名称</th><th style="width:130px">驱动</th>
+                  <th style="width:170px">通讯地址</th><th style="width:90px">周期</th>
+                  <th style="width:80px">点位</th><th style="width:100px">状态</th><th class="right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!devices.length"><td colspan="7" class="empty-row">还没有设备，点击右上角新增</td></tr>
+                <tr v-for="d in devices" :key="d.id">
+                  <td>{{ d.name }}</td>
+                  <td><span class="badge info">{{ driverName(d.driver) }}</span></td>
+                  <td class="mono muted">{{ addressOf(d) }}</td>
+                  <td class="num muted">{{ d.poll_interval }} s</td>
+                  <td class="num">{{ d.tag_count }}</td>
+                  <td><span class="badge" :class="statusClass(d)">{{ statusText(d) }}</span></td>
+                  <td class="right">
+                    <button class="btn sm" @click="testDevice(d)">测试</button>
+                    <button class="btn sm" @click="openDevice(d)">编辑</button>
+                    <button class="btn sm danger" @click="removeDevice(d)">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>驱动支持</h3><span class="hint">新增设备类型只需在后端加一个驱动文件</span></div>
+            <table class="data">
+              <thead><tr><th style="width:160px">驱动</th><th>说明</th><th style="width:46%">地址写法</th></tr></thead>
+              <tbody>
+                <tr v-for="d in drivers" :key="d.key">
+                  <td><span class="badge info">{{ d.name }}</span></td>
+                  <td class="muted">{{ d.desc }}</td>
+                  <td class="mono muted" style="font-size:12px">{{ d.address_hint }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ============ 点位 ============ -->
+        <div v-if="view === 'tags'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>点位管理</h3>
+              <div class="row">
+                <select v-model.number="tagDeviceId" style="width:230px" @change="loadTags">
+                  <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
+                </select>
+                <button class="btn" @click="importOpen = true">批量导入</button>
+                <button class="btn primary" :disabled="!tagDeviceId" @click="openTag()">+ 新增点位</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead>
+                <tr>
+                  <th style="width:160px">名称</th><th style="width:150px">地址</th><th style="width:110px">类型</th>
+                  <th style="width:70px">单位</th><th style="width:60px">小数</th><th style="width:80px">缩放</th>
+                  <th style="width:160px">报警上下限</th><th style="width:110px">选项</th><th class="right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!deviceTags.length"><td colspan="9" class="empty-row">该设备还没有点位</td></tr>
+                <tr v-for="t in deviceTags" :key="t.id">
+                  <td>{{ t.name }}</td>
+                  <td class="mono">{{ t.address }}</td>
+                  <td class="muted">{{ t.data_type }}</td>
+                  <td class="muted">{{ t.unit }}</td>
+                  <td class="num muted">{{ t.decimals }}</td>
+                  <td class="num muted">{{ t.scale }}</td>
+                  <td class="mono muted">
+                    <span v-if="t.alarm_low !== null || t.alarm_high !== null">
+                      {{ t.alarm_low ?? '—' }} ~ {{ t.alarm_high ?? '—' }}
+                    </span>
+                    <span v-else>未设置</span>
+                  </td>
+                  <td>
+                    <span v-if="t.record" class="badge on">记录</span>
+                    <span v-if="t.writable" class="badge warn">可写</span>
+                  </td>
+                  <td class="right">
+                    <button class="btn sm" @click="openTag(t)">编辑</button>
+                    <button class="btn sm danger" @click="removeTag(t)">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ============ 大屏布局（多屏 + 可视化编辑器入口） ============ -->
+        <div v-if="view === 'layout'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>大屏页面</h3>
+              <div class="row">
+                <span class="hint">在可视化编辑器里从组件库拖拽组件、调大小、绑点位；多屏可在大屏底部切换</span>
+                <button class="btn" @click="newScreen">+ 新建屏</button>
+                <button class="btn primary" @click="openEditor()">打开可视化编辑器 ↗</button>
+              </div>
+            </div>
+
+            <div class="screen-grid">
+              <div v-for="s in screens" :key="s.id" class="screen-card" :class="{ on: s.id === screenId }"
+                   @click="selectScreen(s.id)">
+                <div class="sc-head">
+                  <b>{{ s.name }}</b>
+                  <span>{{ s.widget_count }} 组件</span>
+                </div>
+                <div class="sc-canvas">
+                  <div v-for="w in (screenWidgets[s.id] || [])" :key="w.id" class="sc-w"
+                       :class="'t-' + w.type"
+                       :style="{ left: pct(w.px_x, 1920), top: pct(w.px_y, 1080), width: pct(w.px_w, 1920), height: pct(w.px_h, 1080) }"
+                       :title="(w.title || typeName(w.type)) + '  ' + Math.round(w.px_x) + ',' + Math.round(w.px_y)">
+                  </div>
+                  <div v-if="!(screenWidgets[s.id] || []).length" class="sc-empty">空屏，点“可视化编辑”加组件</div>
+                  <div class="sc-hd">{{ s.title || '系统默认标题' }}</div>
+                </div>
+                <div class="sc-foot">
+                  <button class="btn sm" @click.stop="openEditor(s.id)">可视化编辑</button>
+                  <a class="btn sm" :href="'/?screen=' + s.id" target="_blank" @click.stop>预览</a>
+                  <button class="btn sm" @click.stop="dupScreen(s)">复制</button>
+                  <button class="btn sm danger" @click.stop="delScreen(s)">删除</button>
+                </div>
+              </div>
+            </div>
+            <div class="hint mt12">共 {{ screens.length }} 个页面 · 当前编辑：{{ screen.name || '主屏' }}</div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <h3>当前屏组件</h3>
+              <div class="row">
+                <input v-model="screen.title" placeholder="大屏主标题" style="width:230px">
+                <input v-model="screen.subtitle" placeholder="副标题（英文）" style="width:190px">
+                <button class="btn" @click="saveScreen">保存标题</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead>
+                <tr><th style="width:180px">标题</th><th style="width:110px">类型</th><th style="width:90px">绑定点位</th>
+                <th style="width:170px">位置 X / Y</th><th style="width:150px">尺寸</th><th class="right">操作</th></tr>
+              </thead>
+              <tbody>
+                <tr v-if="!widgets.length"><td colspan="6" class="empty-row">这一屏还没有组件，去编辑器拖一个吧</td></tr>
+                <tr v-for="w in widgets" :key="w.id">
+                  <td>{{ w.title || '（无标题）' }}</td>
+                  <td><span class="badge info">{{ typeName(w.type) }}</span></td>
+                  <td class="num muted">{{ (w.tags || []).length }}</td>
+                  <td class="mono muted">{{ Math.round(w.px_x) }} , {{ Math.round(w.px_y) }}</td>
+                  <td class="mono muted">{{ Math.round(w.px_w) }} × {{ Math.round(w.px_h) }}</td>
+                  <td class="right">
+                    <button class="btn sm" @click="openEditor(screenId)">编辑</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ============ 报警 ============ -->
+        <div v-if="view === 'alarms'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>报警记录</h3>
+              <div class="row">
+                <div class="tabs">
+                  <div class="tab" :class="{ active: alarmTab === 'active' }" @click="alarmTab = 'active'; loadAlarms()">活动中</div>
+                  <div class="tab" :class="{ active: alarmTab === 'history' }" @click="alarmTab = 'history'; loadAlarms()">历史</div>
+                </div>
+                <button class="btn sm" v-if="alarmTab === 'active'" @click="ackAll">全部确认</button>
+                <button class="btn sm" @click="loadAlarms">刷新</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead><tr><th style="width:80px">等级</th><th>内容</th><th style="width:140px">设备</th><th style="width:160px">发生时间</th><th style="width:160px">恢复时间</th><th style="width:80px">确认</th></tr></thead>
+              <tbody>
+                <tr v-if="!alarms.length"><td colspan="6" class="empty-row">暂无记录</td></tr>
+                <tr v-for="a in alarms" :key="a.id">
+                  <td><span class="badge" :class="a.level === 'hihi' || a.level === 'high' ? 'err' : 'info'">{{ levelText(a.level) }}</span></td>
+                  <td>{{ a.message }}</td>
+                  <td class="muted">{{ a.device_name }}</td>
+                  <td class="mono muted">{{ fmtTime(a.ts) }}</td>
+                  <td class="mono muted">{{ a.cleared_at ? fmtTime(a.cleared_at) : '—' }}</td>
+                  <td>
+                    <span v-if="a.ack" class="badge on">已确认</span>
+                    <button v-else class="btn sm" @click="ack(a)">确认</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ============ 操作日志 ============ -->
+        <div v-if="view === 'oplogs'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>写值与登录审计</h3>
+              <div class="row">
+                <span class="hint">共 {{ logTotal }} 条 · 保留 180 天</span>
+                <button class="btn sm" @click="loadLogs(logPage)">刷新</button>
+                <button class="btn sm primary" @click="exportLogs">导出 CSV</button>
+              </div>
+            </div>
+
+            <div class="log-stats">
+              <div class="ls"><b>{{ logStats.writes || 0 }}</b><span>写值总数</span></div>
+              <div class="ls ok"><b>{{ logStats.write_ok || 0 }}</b><span>写值成功</span></div>
+              <div class="ls err"><b>{{ logStats.write_fail || 0 }}</b><span>写值失败</span></div>
+              <div class="ls"><b>{{ logStats.logins || 0 }}</b><span>登录次数</span></div>
+              <div class="ls err"><b>{{ logStats.fails || 0 }}</b><span>失败合计</span></div>
+            </div>
+
+            <div class="filter-row">
+              <select v-model="logFilter.kind" @change="loadLogs(1)">
+                <option value="">全部类型</option>
+                <option value="write">写值</option>
+                <option value="login">登录</option>
+              </select>
+              <select v-model="logFilter.username" @change="loadLogs(1)">
+                <option value="">全部用户</option>
+                <option v-for="u in logUsers" :key="u" :value="u">{{ u }}</option>
+              </select>
+              <select v-model="logFilter.ok" @change="loadLogs(1)">
+                <option value="">全部结果</option>
+                <option value="1">成功</option>
+                <option value="0">失败</option>
+              </select>
+              <input v-model="logFilter.q" placeholder="搜索点位 / 设备 / 说明" style="width:210px" @keyup.enter="loadLogs(1)">
+              <input type="date" v-model="logFilter.start" @change="loadLogs(1)">
+              <span class="muted">至</span>
+              <input type="date" v-model="logFilter.end" @change="loadLogs(1)">
+              <button class="btn sm" @click="loadLogs(1)">查询</button>
+            </div>
+
+            <table class="data">
+              <thead>
+                <tr><th style="width:160px">时间</th><th style="width:70px">类型</th><th style="width:90px">用户</th>
+                <th style="width:150px">点位</th><th style="width:130px">设备</th><th style="width:90px">写入值</th>
+                <th style="width:70px">结果</th><th>说明</th><th style="width:130px">来源 IP</th></tr>
+              </thead>
+              <tbody>
+                <tr v-if="!logs.length"><td colspan="9" class="empty-row">没有符合条件的记录</td></tr>
+                <tr v-for="r in logs" :key="r.id">
+                  <td class="mono muted">{{ fmtTime(r.ts) }}</td>
+                  <td><span class="badge" :class="r.kind === 'write' ? 'warn' : 'info'">{{ logKind(r.kind) }}</span></td>
+                  <td>{{ r.username || '—' }}</td>
+                  <td>{{ r.tag_name || '—' }}</td>
+                  <td style="width:150px" class="muted nowrap" :title="r.device_name">{{ r.device_name || '—' }}</td>
+                  <td class="mono">{{ r.value || '—' }}</td>
+                  <td><span class="badge" :class="r.ok ? 'on' : 'err'">{{ r.ok ? '成功' : '失败' }}</span></td>
+                  <td class="muted" style="font-size:12px">{{ r.message || '' }}</td>
+                  <td class="mono muted">{{ r.ip || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="pager-row">
+              <button class="btn sm" :disabled="logPage <= 1" @click="loadLogs(logPage - 1)">上一页</button>
+              <span class="muted">第 {{ logPage }} / {{ logPages }} 页</span>
+              <button class="btn sm" :disabled="logPage >= logPages" @click="loadLogs(logPage + 1)">下一页</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ 历史曲线 ============ -->
+        <div v-if="view === 'history'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>历史曲线</h3>
+              <div class="row">
+                <select v-model.number="histTag" style="width:260px" @change="loadHistory">
+                  <option v-for="t in tags" :key="t.id" :value="t.id">{{ deviceName(t.device_id) }} · {{ t.name }}</option>
+                </select>
+                <select v-model.number="histHours" style="width:120px" @change="loadHistory">
+                  <option :value="1">最近 1 小时</option>
+                  <option :value="6">最近 6 小时</option>
+                  <option :value="24">最近 24 小时</option>
+                  <option :value="168">最近 7 天</option>
+                </select>
+              </div>
+            </div>
+            <div id="histChart"></div>
+            <div class="stat-row mt12">
+              <div class="stat"><div class="k">最小值</div><div class="v">{{ histStats.min ?? '—' }}</div></div>
+              <div class="stat"><div class="k">最大值</div><div class="v">{{ histStats.max ?? '—' }}</div></div>
+              <div class="stat"><div class="k">平均值</div><div class="v">{{ histStats.avg ?? '—' }}</div></div>
+              <div class="stat"><div class="k">采样点</div><div class="v">{{ histStats.count || 0 }}</div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ 系统设置 ============ -->
+        <div v-if="view === 'settings'">
+          <div class="card">
+            <div class="card-hd"><h3>大屏与数据</h3></div>
+            <div class="grid2">
+              <div class="field">
+                <label>主标题</label>
+                <input v-model="settings.site_title">
+              </div>
+              <div class="field">
+                <label>副标题</label>
+                <input v-model="settings.site_subtitle">
+              </div>
+              <div class="field">
+                <label>历史数据保留天数</label>
+                <input type="number" v-model="settings.history_days">
+                <div class="tip">超过天数的历史数据会每天自动清理，避免磁盘无限增长</div>
+              </div>
+              <div class="field">
+                <label>大屏刷新间隔（毫秒）</label>
+                <input type="number" v-model="settings.refresh_ms">
+              </div>
+              <div class="field">
+                <label>历史记录间隔（秒）</label>
+                <input type="number" min="1" v-model="settings.record_interval">
+                <div class="tip">每个点位每隔这么多秒存一个点，越大库越小</div>
+              </div>
+            </div>
+            <button class="btn primary" @click="saveSettings">保存设置</button>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>修改密码</h3></div>
+            <div class="grid3">
+              <div class="field"><label>原密码</label><input type="password" v-model="pwd.old_password"></div>
+              <div class="field"><label>新密码</label><input type="password" v-model="pwd.new_password"></div>
+              <div class="field"><label>确认新密码</label><input type="password" v-model="pwd.confirm"></div>
+            </div>
+            <button class="btn" @click="changePwd">修改密码</button>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>配置备份</h3><span class="hint">导出后可在另一台电脑一键恢复</span></div>
+            <div class="row">
+              <button class="btn" @click="downloadBackup">导出配置 JSON</button>
+              <label class="btn" style="margin:0">
+                导入配置
+                <input type="file" accept="application/json" style="display:none" @change="restoreBackup">
+              </label>
+              <button class="btn sm" @click="runSelftest" :disabled="testingAll">{{ testingAll ? '自检中…' : '驱动自检' }}</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ 关于 ============ -->
+        <div v-if="view === 'about'">
+          <div class="card about-hero">
+            <div class="about-logo">
+              <img v-if="logoOk" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+              <span v-else>NE</span>
+            </div>
+            <div class="about-head">
+              <h2>NE-View 数据大屏</h2>
+              <p>轻量工业数据大屏 · Web 组态 · 免构建部署</p>
+              <div class="chips">
+                <span class="chip on">v{{ info.version || '1.2.0' }}</span>
+                <span class="chip">Apache-2.0</span>
+                <span class="chip">Python {{ info.python || '3.13' }}</span>
+                <span class="chip">{{ info.os || 'Windows' }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>这是什么</h3></div>
+            <p class="about-p">
+              NE-View 是一套面向工业现场的<b>数据大屏</b>：后端用 Python + FastAPI 采集 PLC 与仪表数据，
+              前端是纯静态页面，浏览器打开即用。整个目录可以直接拷到另一台电脑，双击 <code>start.bat</code> 就能跑，
+              不需要装 Node、不需要构建、不需要数据库服务（数据存在单个 SQLite 文件里）。
+            </p>
+            <p class="about-p">
+              大屏采用<b>拖拽式编辑器</b>：把组件从左侧组件库拖进画布，改尺寸、绑点位、调颜色，保存即生效；
+              支持多屏与翻页轮播。写值组件可以在大屏上直接下发设定，每次写值都会记入<b>操作审计表</b>
+              （谁、什么时候、写了哪个点位、写了多少、回读是多少），可导出 CSV。
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>支持的设备</h3><span class="hint">{{ (info.drivers || []).length }} 类驱动</span></div>
+            <div class="drv-grid">
+              <div class="drv"><b>西门子 S7</b><span>S7-200 Smart / 300 / 400 / 1200 / 1500，ISO-on-TCP，机架+槽位，连续块合并读</span></div>
+              <div class="drv"><b>三菱 MC</b><span>FX5U / Q / L / iQ-R，3E 帧二进制，软元件批量读、位软元件读写、十六进制软元件</span></div>
+              <div class="drv"><b>欧姆龙 FINS</b><span>CJ / CS / CP / NJ 系列，UDP 与 TCP，节点号可配，相邻字自动合并</span></div>
+              <div class="drv"><b>Modbus TCP</b><span>线圈 / 离散输入 / 输入寄存器 / 保持寄存器，支持 float32/64、int16/32、字序调整</span></div>
+              <div class="drv"><b>Modbus RTU</b><span>RS-485 / RS-232 串口，站号、波特率、校验位、停止位可配</span></div>
+              <div class="drv"><b>OPC UA</b><span>无安全策略端点，按 NodeId 读值；适合对接上位系统</span></div>
+              <div class="drv"><b>模拟设备</b><span>正弦 / 随机 / 常量 / 计数，没有真机时也能把大屏和编辑器调通</span></div>
+            </div>
+            <p class="about-tip">驱动是插件式的：新增一种设备＝写一个驱动文件 + 注册一行，不必改采集引擎和前端。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>技术栈</h3></div>
+            <div class="chips">
+              <span class="chip">Python 3.13</span>
+              <span class="chip">FastAPI</span>
+              <span class="chip">Uvicorn</span>
+              <span class="chip">WebSocket 实时推送</span>
+              <span class="chip">SQLite (WAL)</span>
+              <span class="chip">Vue 3</span>
+              <span class="chip">Apache ECharts</span>
+              <span class="chip">pymodbus</span>
+              <span class="chip">python-snap7</span>
+              <span class="chip">pymcprotocol</span>
+              <span class="chip">asyncua</span>
+            </div>
+            <div class="kv">
+              <div><span>运行环境</span><b>{{ info.os || '—' }} · {{ info.arch || '' }} · Python {{ info.python || '—' }}</b></div>
+              <div><span>已运行</span><b>{{ uptimeText }}</b></div>
+              <div><span>数据目录</span><b>data/ned.db（单文件，可整体备份）</b></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>作者与联系</h3></div>
+            <div class="kv">
+              <div><span>工作室</span><b>新易科技工作室（NEWE）</b></div>
+              <div><span>作者</span><b>Liuyi</b></div>
+              <div><span>邮箱</span><b><a :href="'mailto:yimr@sohu.com'">yimr@sohu.com</a></b></div>
+              <div><span>业务方向</span><b>工业自动控制 · 楼宇智能化 · 数据采集与可视化</b></div>
+            </div>
+            <p class="about-tip">现场对接、二次开发、定制大屏需求，欢迎邮件联系。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>开源与免责</h3></div>
+            <p class="about-p">
+              本项目以 <b>Apache License 2.0</b> 开源，可免费用于商业项目，请保留版权声明与许可文本；
+              "NE / 新易科技 / NEWE" 名称与 LOGO 不在授权范围内。
+              第三方组件许可见仓库根目录 <code>THIRD_PARTY_LICENSES.md</code>。
+            </p>
+            <p class="about-p danger">
+              工业现场请注意：本软件按"现状"提供，不附带任何担保；写值操作会真实改变设备状态，
+              上线前请自行完成联锁、急停与权限确认，因使用本软件造成的设备损坏或生产事故由使用者承担。
+            </p>
+            <div class="row">
+              <a v-if="repoUrl" class="btn sm" :href="repoUrl" target="_blank" rel="noopener">GitHub 仓库</a>
+              <button class="btn sm" @click="copyVersion">复制版本信息</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 设备弹窗 ================= -->
+  <div class="mask" v-if="deviceModal">
+    <div class="modal">
+      <div class="modal-hd"><h3>{{ editDeviceId ? '编辑设备' : '新增设备' }}</h3><span class="close" @click="deviceModal = false">✕</span></div>
+      <div class="field">
+        <label>设备名称</label>
+        <input v-model="deviceForm.name" placeholder="例如：1# 装配线 · S7-1500">
+      </div>
+      <div class="grid2">
+        <div class="field">
+          <label>驱动类型</label>
+          <select v-model="deviceForm.driver" @change="onDriverChange">
+            <option v-for="d in drivers" :key="d.key" :value="d.key">{{ d.name }}</option>
+          </select>
+          <div class="tip">{{ currentDriver.desc }}</div>
+        </div>
+        <div class="field">
+          <label>采集周期（秒）</label>
+          <input type="number" step="0.2" min="0.2" v-model.number="deviceForm.poll_interval">
+          <div class="tip">建议 0.5~2 秒；点位越多周期适当放宽</div>
+        </div>
+      </div>
+
+      <div class="grid2" v-if="currentDriver.fields && currentDriver.fields.length">
+        <div class="field" v-for="f in currentDriver.fields" :key="f.key">
+          <label>{{ f.label }}</label>
+          <select v-if="f.type === 'select'" v-model="deviceForm.config[f.key]">
+            <option v-for="o in f.options" :key="typeof o === 'object' ? o.value : o" :value="typeof o === 'object' ? o.value : o">
+              {{ typeof o === 'object' ? o.label : o }}
+            </option>
+          </select>
+          <input v-else :type="f.type === 'number' ? 'number' : 'text'" v-model="deviceForm.config[f.key]">
+          <div class="tip" v-if="f.help">{{ f.help }}</div>
+        </div>
+      </div>
+      <div class="field" v-else>
+        <div class="tip">模拟设备无需连接参数，点位地址写成表达式即可产生数据（如 sine(68,14,120)）。</div>
+      </div>
+
+      <div class="field">
+        <label><input type="checkbox" v-model="deviceForm.enabled" style="width:auto;margin-right:6px">启用采集</label>
+      </div>
+
+      <div class="modal-ft">
+        <button class="btn" @click="deviceModal = false">取消</button>
+        <button class="btn primary" @click="saveDevice">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 点位弹窗 ================= -->
+  <div class="mask" v-if="tagModal">
+    <div class="modal wide">
+      <div class="modal-hd"><h3>{{ editTagId ? '编辑点位' : '新增点位' }}</h3><span class="close" @click="tagModal = false">✕</span></div>
+      <div class="grid2">
+        <div class="field"><label>点位名称</label><input v-model="tagForm.name" placeholder="例如：电机温度"></div>
+        <div class="field">
+          <label>地址</label>
+          <input v-model="tagForm.address" :placeholder="tagDriver.address_hint || '地址'">
+          <div class="tip">{{ tagDriver.address_hint }}</div>
+        </div>
+        <div class="field">
+          <label>数据类型</label>
+          <select v-model="tagForm.data_type">
+            <option v-for="t in typeOptions" :key="t.value" :value="t.value">{{ t.label }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>字节序 / 字序</label>
+          <select v-model="tagForm.word_order">
+            <option value="auto">自动（推荐）</option>
+            <option value="big">高字在前（Big）</option>
+            <option value="little">低字在前（Little）</option>
+          </select>
+        </div>
+        <div class="field"><label>单位</label><input v-model="tagForm.unit" placeholder="℃ / MPa / kW"></div>
+        <div class="field"><label>小数位</label><input type="number" min="0" max="4" v-model.number="tagForm.decimals"></div>
+        <div class="field"><label>缩放系数</label><input type="number" step="0.001" v-model.number="tagForm.scale"><div class="tip">原始值 × 系数 + 偏移 = 工程值</div></div>
+        <div class="field"><label>偏移量</label><input type="number" step="0.001" v-model.number="tagForm.offset"></div>
+      </div>
+
+      <div class="card-hd" style="margin-top:6px"><h3>报警阈值</h3><span class="hint">留空表示不启用该级报警</span></div>
+      <div class="grid4" style="margin-top:10px">
+        <div class="field"><label>低低限</label><input type="number" v-model.number="tagForm.alarm_lolo"></div>
+        <div class="field"><label>低限</label><input type="number" v-model.number="tagForm.alarm_low"></div>
+        <div class="field"><label>高限</label><input type="number" v-model.number="tagForm.alarm_high"></div>
+        <div class="field"><label>高高限</label><input type="number" v-model.number="tagForm.alarm_hihi"></div>
+      </div>
+      <div class="row" style="padding:2px 0 4px">
+        <label><input type="checkbox" v-model="tagForm.record" style="width:auto;margin-right:6px">记录历史</label>
+        <label style="margin-left:16px"><input type="checkbox" v-model="tagForm.writable" style="width:auto;margin-right:6px">允许写入</label>
+      </div>
+
+      <div class="modal-ft">
+        <button class="btn" @click="tagModal = false">取消</button>
+        <button class="btn primary" @click="saveTag">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 批量导入 ================= -->
+  <div class="mask" v-if="importOpen">
+    <div class="modal">
+      <div class="modal-hd"><h3>批量导入点位</h3><span class="close" @click="importOpen = false">✕</span></div>
+      <div class="field">
+        <label>每行一个点位，格式：名称, 地址, 类型, 单位, 小数位</label>
+        <textarea v-model="importText" style="min-height:180px"
+          placeholder="电机温度, 40001, float32, ℃, 1&#10;主轴转速, HR10, uint16, r/min, 0&#10;运行状态, 00001, bool, , 0"></textarea>
+        <div class="tip">类型可省略（默认按地址自动判断）；以 # 开头的行会被忽略，方便写注释</div>
+      </div>
+      <div class="modal-ft">
+        <button class="btn" @click="importOpen = false">取消</button>
+        <button class="btn primary" @click="doImport">导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 组件弹窗 ================= -->
+  <div class="mask" v-if="widgetModal">
+    <div class="modal wide">
+      <div class="modal-hd"><h3>{{ editWidgetId ? '编辑组件' : '新增组件' }}</h3><span class="close" @click="widgetModal = false">✕</span></div>
+      <div class="grid2">
+        <div class="field"><label>标题</label><input v-model="widgetForm.title"></div>
+        <div class="field"><label>副标题</label><input v-model="widgetForm.subtitle"></div>
+        <div class="field">
+          <label>组件类型</label>
+          <select v-model="widgetForm.type">
+            <option v-for="t in widgetTypes" :key="t.value" :value="t.value">{{ t.label }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>单位</label>
+          <input v-model="widgetForm.options.unit">
+        </div>
+        <div class="field">
+          <label>位置（列 / 行，从 1 开始）</label>
+          <div class="row">
+            <input type="number" min="1" max="12" v-model.number="widgetForm.x1">
+            <input type="number" min="1" max="8" v-model.number="widgetForm.y1">
+          </div>
+        </div>
+        <div class="field">
+          <label>尺寸（列 / 行）</label>
+          <div class="row">
+            <input type="number" min="1" max="12" v-model.number="widgetForm.w">
+            <input type="number" min="1" max="8" v-model.number="widgetForm.h">
+          </div>
+        </div>
+      </div>
+
+      <div class="field" v-if="widgetForm.type === 'kpi'">
+        <label>数据来源</label>
+        <select v-model="widgetForm.options.source">
+          <option value="">绑定点位</option>
+          <option value="alarms">活动报警数量</option>
+        </select>
+        <label style="margin-top:10px"><input type="checkbox" v-model="widgetForm.options.sum" style="width:auto;margin-right:6px">多个点位求和</label>
+      </div>
+
+      <div class="field">
+        <label>绑定点位</label>
+        <div class="tip" v-if="widgetForm.type === 'control'">
+          控制组件只对「可写」点位生效：BOOL 点位显示为开关，数值点位显示「设定」按钮
+        </div>
+        <div class="tag-picker">
+          <template v-for="d in devices" :key="d.id">
+            <div class="grp">{{ d.name }}</div>
+            <label v-for="t in tagsOf(d.id)" :key="t.id">
+              <input type="checkbox" :value="t.id" v-model="widgetForm.tags">{{ t.name }}
+              <span class="muted" style="font-size:11px">（{{ t.address }}）</span>
+              <span v-if="t.writable" style="color:#38bdf8;font-size:11px">可写</span>
+            </label>
+          </template>
+          <div v-if="!tags.length" class="grp">还没有点位</div>
+        </div>
+      </div>
+
+      <div class="modal-ft">
+        <button class="btn" @click="widgetModal = false">取消</button>
+        <button class="btn primary" @click="saveWidget">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toasts">
+    <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">{{ t.msg }}</div>
+  </div>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/vendor/echarts.min.js"></script>
+<script src="/js/admin.js"></script>
+</body>
+</html>

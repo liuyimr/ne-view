@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全问题 / Security issue
+    url: mailto:yimr@sohu.com
+    about: 请勿公开提交安全漏洞，发邮件到 yimr@sohu.com（标题前缀 [SECURITY]）
+  - name: 现场对接与定制
+    url: mailto:yimr@sohu.com
+    about: PLC 侧设置、协议对接、二次开发与定制大屏，可邮件联系

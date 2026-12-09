@@ -1,0 +1,677 @@
+/* 配置后台逻辑 */
+(function () {
+  const { createApp } = Vue;
+
+  /* 开源仓库地址：发布后填这里，「关于」页会显示成链接 */
+  const REPO_URL = '';
+
+  const TYPE_OPTIONS = [
+    { value: 'auto', label: '自动（按地址判断）' },
+    { value: 'bool', label: '布尔 BOOL' },
+    { value: 'int16', label: '16 位有符号 INT' },
+    { value: 'uint16', label: '16 位无符号 UINT/WORD' },
+    { value: 'int32', label: '32 位有符号 DINT' },
+    { value: 'uint32', label: '32 位无符号 UDINT' },
+    { value: 'float32', label: '32 位浮点 REAL' },
+    { value: 'float64', label: '64 位浮点 LREAL' },
+    { value: 'string', label: '字符串 STRING' }
+  ];
+
+  const WIDGET_TYPES = [
+    { value: 'kpi', label: '数字卡片 KPI' },
+    { value: 'line', label: '实时曲线 Line' },
+    { value: 'bar', label: '柱状对比 Bar' },
+    { value: 'pie', label: '环形占比 Pie' },
+    { value: 'gauge', label: '仪表盘 Gauge' },
+    { value: 'table', label: '实时数据表 Table' },
+    { value: 'control', label: '点位控制 Control' },
+    { value: 'alarms', label: '报警列表 Alarms' },
+    { value: 'status', label: '设备状态 Status' },
+    { value: 'text', label: '文字标题 Text' }
+  ];
+
+  const api = {
+    token: localStorage.getItem('ned_token') || '',
+    async req(path, options = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+      if (this.token) headers.Authorization = 'Bearer ' + this.token;
+      const res = await fetch('/api' + path, Object.assign({}, options, { headers }));
+      if (res.status === 401) {
+        this.token = '';
+        localStorage.removeItem('ned_token');
+        throw new Error('登录已过期');
+      }
+      const text = await res.text();
+      const data = text ? JSON.parse(text) : {};
+      if (!res.ok) throw new Error(data.detail || ('请求失败 ' + res.status));
+      return data;
+    },
+    get(p) { return this.req(p); },
+    post(p, body) { return this.req(p, { method: 'POST', body: JSON.stringify(body) }); },
+    put(p, body) { return this.req(p, { method: 'PUT', body: JSON.stringify(body) }); },
+    del(p) { return this.req(p, { method: 'DELETE' }); }
+  };
+
+  const pad = (n) => String(n).padStart(2, '0');
+
+  createApp({
+    data() {
+      return {
+        token: api.token,
+        view: 'devices',
+        logging: false,
+        logoOk: true,
+        repoUrl: REPO_URL,
+        login: { username: 'admin', password: '' },
+        menus: [
+          { key: 'overview', name: '运行概览', icon: ['M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z'] },
+          { key: 'devices', name: '设备管理', icon: ['M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3', 'M7 7h10v10H7z'] },
+          { key: 'tags', name: '点位管理', icon: ['M4 7h16M4 12h16M4 17h16', 'M8 5v4M15 10v4M11 15v4'] },
+          { key: 'layout', name: '大屏布局', icon: ['M4 4h16v16H4z', 'M4 10h16', 'M10 10v10'] },
+          { key: 'alarms', name: '报警记录', icon: ['M18 8a6 6 0 1 0-12 0c0 6-2 7-2 8h16c0-1-2-2-2-8', 'M10 20a2 2 0 0 0 4 0'] },
+          { key: 'oplogs', name: '操作日志', icon: ['M5 3h9l5 5v13H5z', 'M14 3v5h5', 'M8 13h8M8 17h5'] },
+          { key: 'history', name: '历史曲线', icon: ['M4 4v16h16', 'M7 15l3.5-4.5 3 2.5L20 7'] },
+          { key: 'settings', name: '系统设置', icon: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.63.7 1.09 1.35 1.09H21a2 2 0 1 1 0 4h-.09c-.65 0-1.21.46-1.35 1.09z'] },
+          { key: 'about', name: '关于', icon: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 11v5M12 8h.01'] }
+        ],
+        devices: [], drivers: [], tags: [], widgets: [], settings: {}, info: {},
+        screens: [], screenId: 1, screenWidgets: {},
+        alarms: [], alarmTab: 'active',
+        logs: [], logTotal: 0, logPage: 1, logPageSize: 30, logUsers: [],
+        logStats: { writes: 0, write_ok: 0, write_fail: 0, logins: 0, fails: 0 },
+        logFilter: { kind: '', username: '', q: '', ok: '', start: '', end: '' },
+        screen: { title: '', subtitle: '', options: {} },
+        tagDeviceId: null,
+        deviceModal: false, editDeviceId: null,
+        deviceForm: { name: '', driver: 'modbus_tcp', config: {}, poll_interval: 1, enabled: true },
+        tagModal: false, editTagId: null,
+        tagForm: {},
+        importOpen: false, importText: '',
+        widgetModal: false, editWidgetId: null,
+        widgetForm: { title: '', subtitle: '', type: 'kpi', tags: [], options: {}, x1: 1, y1: 1, w: 3, h: 1 },
+        pwd: { old_password: '', new_password: '', confirm: '' },
+        histTag: null, histHours: 1, histStats: {}, histChart: null,
+        toasts: [], testingAll: false,
+        typeOptions: TYPE_OPTIONS, widgetTypes: WIDGET_TYPES
+      };
+    },
+    computed: {
+      currentMenu() { return this.menus.find((m) => m.key === this.view) || this.menus[0]; },
+      menuHint() {
+        return {
+          overview: '设备与报警一览',
+          devices: '连接现场控制器',
+          tags: '配置采集点位与报警阈值',
+          layout: '拖拽式组件编排',
+          alarms: '实时与历史报警',
+          oplogs: '写值与登录留痕，可导出',
+          history: '趋势回溯',
+          settings: '标题、数据、备份',
+          about: '版本、开源许可与联系方式'
+        }[this.view] || '';
+      },
+      logPages() {
+        return Math.max(1, Math.ceil(this.logTotal / this.logPageSize));
+      },
+      onlineDevices() {
+        return this.devices.filter((d) => d.status === 'online').length;
+      },
+      activeAlarms() {
+        return this.alarms.filter((a) => !a.cleared_at);
+      },
+      deviceTags() {
+        return this.tags.filter((t) => t.device_id === this.tagDeviceId);
+      },
+      currentDriver() {
+        return this.drivers.find((d) => d.key === this.deviceForm.driver) || { fields: [], desc: '', address_hint: '' };
+      },
+      tagDriver() {
+        const dev = this.devices.find((d) => d.id === this.tagDeviceId);
+        return this.drivers.find((d) => d.key === (dev && dev.driver)) || { address_hint: '' };
+      },
+      uptimeText() {
+        const s = Number(this.info.uptime || 0);
+        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+        return h ? `${h} 小时 ${m} 分` : `${m} 分钟`;
+      }
+    },
+    methods: {
+      /* ---------------- 基础 ---------------- */
+      toast(msg, type = '') {
+        const id = Date.now() + Math.random();
+        this.toasts.push({ id, msg, type });
+        setTimeout(() => { this.toasts = this.toasts.filter((t) => t.id !== id); }, 3600);
+      },
+      fmtTime(ts) {
+        if (!ts) return '—';
+        const d = new Date(ts * 1000);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      },
+      copyVersion() {
+        const text = `NE-View v${this.info.version || '1.2.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
+        const done = () => this.toast('版本信息已复制，反馈问题时请附上', 'ok');
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(done).catch(() => this.toast(text));
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); done(); } catch (e) { this.toast(text); }
+          ta.remove();
+        }
+      },
+      driverName(key) {
+        const d = this.drivers.find((x) => x.key === key);
+        return d ? d.name : key;
+      },
+      typeName(t) {
+        const x = WIDGET_TYPES.find((w) => w.value === t);
+        return x ? x.label.split(' ')[0] : t;
+      },
+      levelText(l) {
+        return { hihi: '高高限', high: '高限', low: '低限', lolo: '低低限' }[l] || l;
+      },
+      statusText(d) {
+        if (d.status === 'online') return '在线';
+        if (d.status === 'error') return '通讯异常';
+        return '离线';
+      },
+      statusClass(d) {
+        if (d.status === 'online') return 'on';
+        if (d.status === 'error') return 'err';
+        return 'off';
+      },
+      addressOf(d) {
+        const c = d.config || {};
+        if (d.driver === 'modbus_tcp' || d.driver === 'siemens_s7' || d.driver === 'mitsubishi_mc') {
+          return `${c.host || '?'}:${c.port || (d.driver === 'siemens_s7' ? 102 : 502)}`;
+        }
+        if (d.driver === 'modbus_rtu') return `${c.port || '?'} @${c.baudrate || 9600}`;
+        return '内置模拟';
+      },
+      deviceName(id) {
+        const d = this.devices.find((x) => x.id === id);
+        return d ? d.name.split('·')[0].trim() : '';
+      },
+      tagsOf(deviceId) {
+        return this.tags.filter((t) => t.device_id === deviceId);
+      },
+
+      /* ---------------- 登录 ---------------- */
+      async doLogin() {
+        if (!this.login.username || !this.login.password) return this.toast('请输入用户名和密码', 'err');
+        this.logging = true;
+        try {
+          const res = await api.post('/login', this.login);
+          api.token = res.token;
+          this.token = res.token;
+          localStorage.setItem('ned_token', res.token);
+          this.toast('登录成功，欢迎 ' + res.username, 'ok');
+          await this.loadAll();
+        } catch (e) {
+          this.toast(e.message, 'err');
+        } finally {
+          this.logging = false;
+        }
+      },
+      logout() {
+        api.token = '';
+        this.token = '';
+        localStorage.removeItem('ned_token');
+      },
+
+      /* ---------------- 导航 ---------------- */
+      go(view) {
+        if (this.view === 'history' && view !== 'history' && this.histChart) {
+          this.histChart.dispose();
+          this.histChart = null;
+        }
+        this.view = view;
+        if (view === 'tags' && !this.tagDeviceId && this.devices.length) {
+          this.tagDeviceId = this.devices[0].id;
+        }
+        if (view === 'history') {
+          this.$nextTick(() => this.loadHistory());
+        }
+        if (view === 'alarms') this.loadAlarms();
+        if (view === 'oplogs') this.loadLogs(1);
+        if (view === 'layout') { this.loadScreens().catch(() => {}); }
+      },
+
+      /* ---------------- 数据加载 ---------------- */
+      async loadAll() {
+        try {
+          await Promise.all([this.loadDevices(), this.loadTags(), this.loadScreens(), this.loadScreen(), this.loadSettings(), this.loadInfo()]);
+          if (!this.screen.title) this.screen.title = this.settings.site_title || '';
+          if (!this.screen.subtitle) this.screen.subtitle = this.settings.site_subtitle || '';
+          if (!this.tagDeviceId && this.devices.length) this.tagDeviceId = this.devices[0].id;
+          if (!this.histTag && this.tags.length) this.histTag = this.tags[0].id;
+          await this.loadAlarms();
+        } catch (e) {
+          if (!this.token) return;
+          this.toast(e.message, 'err');
+        }
+      },
+      async loadDevices() {
+        const [dev, drv] = await Promise.all([api.get('/devices'), api.get('/drivers')]);
+        this.devices = dev.devices;
+        this.drivers = drv.drivers;
+        this.typeOptions = drv.types && drv.types.length ? drv.types : TYPE_OPTIONS;
+      },
+      async loadTags() {
+        const res = await api.get('/tags');
+        this.tags = res.tags;
+      },
+      async loadScreen(id) {
+        const sid = id || this.screenId || 1;
+        const res = await api.get('/screen?screen_id=' + sid);
+        this.screenId = res.id || sid;
+        this.screen = { id: res.id, name: res.name, title: res.title, subtitle: res.subtitle, options: res.options || {} };
+        this.widgets = res.widgets || [];
+        this.screenWidgets = Object.assign({}, this.screenWidgets, { [this.screenId]: this.widgets });
+      },
+      async loadScreens() {
+        const res = await api.get('/screens');
+        this.screens = res.screens || [];
+        if (!this.screens.some((s) => s.id === this.screenId) && this.screens.length) {
+          this.screenId = this.screens[0].id;
+        }
+        const map = {};
+        await Promise.all(this.screens.map(async (s) => {
+          try {
+            const d = await api.get('/screen?screen_id=' + s.id);
+            map[s.id] = d.widgets || [];
+          } catch (e) { map[s.id] = []; }
+        }));
+        this.screenWidgets = map;
+      },
+      async selectScreen(id) {
+        await this.loadScreen(id);
+      },
+      openEditor(id) {
+        window.open('/editor.html?screen=' + (id || this.screenId), '_blank');
+      },
+      async newScreen() {
+        const name = prompt('新屏幕名称（大屏底部切换按钮上显示）', '第 ' + (this.screens.length + 1) + ' 屏');
+        if (!name) return;
+        try {
+          const r = await api.post('/screens', { name, title: this.screen.title, subtitle: this.screen.subtitle, options: { rotate: 0, cols: 12, rows: 8 } });
+          await this.loadScreens();
+          await this.loadScreen(r.id);
+          this.toast('已新建屏幕，可打开编辑器拖拽组件', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async dupScreen(s) {
+        try {
+          const r = await api.post(`/screens/${s.id}/duplicate`, {});
+          await this.loadScreens();
+          this.toast('已复制为「' + s.name + ' 副本」', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async delScreen(s) {
+        if (this.screens.length <= 1) return this.toast('至少要保留一个屏幕', 'err');
+        if (!confirm(`删除屏幕「${s.name}」及其全部组件？`)) return;
+        try {
+          await api.del('/screens/' + s.id);
+          await this.loadScreens();
+          await this.loadScreen(this.screens[0] && this.screens[0].id);
+          this.toast('已删除', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      pct(v, total) { return ((Number(v) || 0) / total * 100) + '%'; },
+      async loadSettings() {
+        this.settings = await api.get('/settings');
+      },
+      async loadInfo() {
+        try { this.info = await api.get('/system/info'); } catch (e) { /* 忽略 */ }
+      },
+      async loadAlarms() {
+        try {
+          const res = await api.get('/alarms?active_only=' + (this.alarmTab === 'active'));
+          this.alarms = res.alarms;
+        } catch (e) { /* 忽略 */ }
+      },
+
+      /* ---------------- 设备 ---------------- */
+      openDevice(d) {
+        if (d) {
+          this.editDeviceId = d.id;
+          this.deviceForm = {
+            name: d.name, driver: d.driver, poll_interval: d.poll_interval,
+            enabled: d.enabled, config: Object.assign({}, d.config)
+          };
+        } else {
+          this.editDeviceId = null;
+          this.deviceForm = { name: '', driver: 'modbus_tcp', config: {}, poll_interval: 1, enabled: true };
+        }
+        this.applyDriverDefaults();
+        this.deviceModal = true;
+      },
+      onDriverChange() {
+        this.deviceForm.config = {};
+        this.applyDriverDefaults();
+      },
+      applyDriverDefaults() {
+        const drv = this.drivers.find((d) => d.key === this.deviceForm.driver);
+        if (!drv) return;
+        (drv.fields || []).forEach((f) => {
+          if (this.deviceForm.config[f.key] === undefined) this.deviceForm.config[f.key] = f.default;
+        });
+      },
+      async saveDevice() {
+        if (!this.deviceForm.name.trim()) return this.toast('请填写设备名称', 'err');
+        try {
+          const body = {
+            name: this.deviceForm.name, driver: this.deviceForm.driver,
+            config: this.deviceForm.config, poll_interval: Number(this.deviceForm.poll_interval) || 1,
+            enabled: this.deviceForm.enabled
+          };
+          if (this.editDeviceId) await api.put('/devices/' + this.editDeviceId, body);
+          else await api.post('/devices', body);
+          this.deviceModal = false;
+          await this.loadAll();
+          this.toast('设备已保存', 'ok');
+        } catch (e) {
+          this.toast(e.message, 'err');
+        }
+      },
+      async removeDevice(d) {
+        if (!confirm(`确定删除设备「${d.name}」？其下所有点位会一并删除。`)) return;
+        try {
+          await api.del('/devices/' + d.id);
+          await this.loadAll();
+          this.toast('设备已删除', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async testDevice(d) {
+        this.toast(`正在连接「${d.name}」…`);
+        try {
+          const res = await api.post('/devices/' + d.id + '/test', {});
+          const lines = res.sample ? res.sample.map((s) => `${s.name}（${s.address}）= ${s.value}`) : [];
+          this.toast(`${res.ok ? '✓ ' : '✗ '}${res.message}（${res.elapsed_ms} ms）` + (lines.length ? '\n' + lines.join('\n') : ''), res.ok ? 'ok' : 'err');
+        } catch (e) {
+          this.toast(e.message, 'err');
+        }
+      },
+
+      /* ---------------- 点位 ---------------- */
+      emptyTag() {
+        return {
+          device_id: this.tagDeviceId, name: '', address: '', data_type: 'auto', word_order: 'auto',
+          scale: 1, offset: 0, decimals: 2, unit: '', length: 0, writable: false, record: true,
+          sim: '', alarm_enabled: true, alarm_hihi: null, alarm_high: null, alarm_low: null, alarm_lolo: null, sort: 0
+        };
+      },
+      openTag(t) {
+        this.editTagId = t ? t.id : null;
+        this.tagForm = t ? Object.assign(this.emptyTag(), t, { device_id: t.device_id }) : this.emptyTag();
+        this.tagModal = true;
+      },
+      async saveTag() {
+        const f = this.tagForm;
+        if (!f.name.trim() || !f.address.trim()) return this.toast('名称和地址必填', 'err');
+        const numOrNull = (v) => (v === '' || v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
+        try {
+          const body = Object.assign({}, f, {
+            device_id: this.tagDeviceId,
+            scale: numOrNull(f.scale) ?? 1,
+            offset: numOrNull(f.offset) ?? 0,
+            decimals: numOrNull(f.decimals) ?? 2,
+            length: numOrNull(f.length) ?? 0,
+            alarm_hihi: numOrNull(f.alarm_hihi),
+            alarm_high: numOrNull(f.alarm_high),
+            alarm_low: numOrNull(f.alarm_low),
+            alarm_lolo: numOrNull(f.alarm_lolo)
+          });
+          if (this.editTagId) await api.put('/tags/' + this.editTagId, body);
+          else await api.post('/tags', body);
+          this.tagModal = false;
+          await this.loadTags();
+          this.toast('点位已保存', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async removeTag(t) {
+        if (!confirm(`删除点位「${t.name}」？`)) return;
+        try {
+          await api.del('/tags/' + t.id);
+          await this.loadTags();
+          await this.loadAll();
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async doImport() {
+        if (!this.importText.trim()) return this.toast('请粘贴点位内容', 'err');
+        try {
+          const res = await api.post('/tags/batch', { device_id: this.tagDeviceId, text: this.importText });
+          this.importOpen = false;
+          this.importText = '';
+          await this.loadTags();
+          await this.loadAll();
+          this.toast(`成功导入 ${res.created} 个点位` + (res.errors.length ? `，${res.errors.length} 行有问题` : ''), res.created ? 'ok' : 'err');
+          if (res.errors.length) console.warn(res.errors);
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+
+      /* ---------------- 大屏布局 ---------------- */
+      async saveScreen() {
+        try {
+          await api.put('/screen/' + this.screenId, {
+            name: this.screen.name || '主屏', title: this.screen.title,
+            subtitle: this.screen.subtitle, options: this.screen.options || {}
+          });
+          await this.loadSettings();
+          await this.loadScreens();
+          this.toast('标题已保存', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      openWidget(w) {
+        if (w) {
+          this.editWidgetId = w.id;
+          this.widgetForm = {
+            title: w.title, subtitle: w.subtitle, type: w.type, tags: (w.tags || []).slice(),
+            options: Object.assign({}, w.options), x1: w.x + 1, y1: w.y + 1, w: w.w, h: w.h
+          };
+        } else {
+          this.editWidgetId = null;
+          this.widgetForm = { title: '', subtitle: '', type: 'kpi', tags: [], options: {}, x1: 1, y1: 1, w: 3, h: 1 };
+        }
+        this.widgetModal = true;
+      },
+      async saveWidget() {
+        const f = this.widgetForm;
+        if (!f.title.trim()) return this.toast('请填写标题', 'err');
+        const body = {
+          screen_id: this.screenId, type: f.type, title: f.title, subtitle: f.subtitle || '',
+          tags: f.tags || [], options: f.options || {},
+          x: Math.max(0, (f.x1 || 1) - 1), y: Math.max(0, (f.y1 || 1) - 1),
+          w: Math.max(1, f.w || 3), h: Math.max(1, f.h || 1), sort: 0,
+          px_x: f.px_x, px_y: f.px_y, px_w: f.px_w, px_h: f.px_h
+        };
+        try {
+          if (this.editWidgetId) await api.put('/widgets/' + this.editWidgetId, body);
+          else await api.post('/widgets', body);
+          this.widgetModal = false;
+          await this.loadScreen();
+          this.toast('组件已保存，刷新大屏即可看到', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async removeWidget(w) {
+        if (!confirm(`删除组件「${w.title}」？`)) return;
+        try {
+          await api.del('/widgets/' + w.id);
+          await this.loadScreen();
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+
+      /* ---------------- 操作日志 ---------------- */
+      logQuery() {
+        const f = this.logFilter;
+        const p = new URLSearchParams();
+        if (f.kind) p.set('kind', f.kind);
+        if (f.username) p.set('username', f.username);
+        if (f.q) p.set('q', f.q);
+        if (f.ok !== '') p.set('ok', f.ok);
+        if (f.start) p.set('start', String(Math.floor(new Date(f.start + 'T00:00:00').getTime() / 1000)));
+        if (f.end) p.set('end', String(Math.floor(new Date(f.end + 'T23:59:59').getTime() / 1000)));
+        return p;
+      },
+      async loadLogs(page) {
+        if (page) this.logPage = page;
+        const p = this.logQuery();
+        p.set('limit', String(this.logPageSize));
+        p.set('offset', String((this.logPage - 1) * this.logPageSize));
+        try {
+          const res = await api.get('/oplogs?' + p.toString());
+          this.logs = res.rows || [];
+          this.logTotal = res.total || 0;
+          this.logUsers = res.users || [];
+          this.logStats = res.stats || this.logStats;
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async exportLogs() {
+        const p = this.logQuery();
+        try {
+          const res = await fetch('/api/oplogs/export.csv?' + p.toString(), {
+            headers: { Authorization: 'Bearer ' + api.token }
+          });
+          if (!res.ok) throw new Error('导出失败 ' + res.status);
+          const blob = await res.blob();
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          const d = new Date();
+          a.download = `操作日志-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+          this.toast('已导出 CSV（Excel 可直接打开）', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      logKind(k) { return { write: '写值', login: '登录' }[k] || k; },
+
+      /* ---------------- 报警 ---------------- */
+      async ack(a) {
+        try { await api.post(`/alarms/${a.id}/ack`, {}); await this.loadAlarms(); } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async ackAll() {
+        try { await api.post('/alarms/ack-all', {}); await this.loadAlarms(); this.toast('已全部确认', 'ok'); } catch (e) { this.toast(e.message, 'err'); }
+      },
+
+      /* ---------------- 历史 ---------------- */
+      async loadHistory() {
+        if (!this.histTag) return;
+        await this.$nextTick();
+        const res = await api.get(`/history?tag_id=${this.histTag}&hours=${this.histHours}&points=800`);
+        this.histStats = res.stats;
+        const el = document.getElementById('histChart');
+        if (!el) return;
+        if (!this.histChart) this.histChart = echarts.init(el);
+        const unit = (this.tags.find((t) => t.id === this.histTag) || {}).unit || '';
+        this.histChart.setOption({
+          backgroundColor: 'transparent',
+          grid: { left: 60, right: 26, top: 26, bottom: 66 },
+          tooltip: {
+            trigger: 'axis', backgroundColor: 'rgba(8,20,36,.95)',
+            borderColor: 'rgba(56,189,248,.3)', textStyle: { color: '#dbeafe', fontSize: 12 }
+          },
+          xAxis: {
+            type: 'time',
+            axisLine: { lineStyle: { color: 'rgba(56,189,248,.25)' } },
+            axisLabel: { color: '#6f8bad', fontSize: 11 }
+          },
+          yAxis: {
+            type: 'value', scale: true,
+            axisLabel: { color: '#6f8bad', fontSize: 11 },
+            splitLine: { lineStyle: { color: 'rgba(56,189,248,.08)' } }
+          },
+          dataZoom: [{ type: 'inside' }, { type: 'slider', height: 16, bottom: 6, borderColor: 'transparent', backgroundColor: 'rgba(56,189,248,.06)', fillerColor: 'rgba(34,211,238,.15)', handleStyle: { color: '#22d3ee' }, textStyle: { color: '#6f8bad' } }],
+          series: [{
+            type: 'line', smooth: true, showSymbol: false,
+            lineStyle: { color: '#22d3ee', width: 2 },
+            areaStyle: {
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                { offset: 0, color: 'rgba(34,211,238,.35)' },
+                { offset: 1, color: 'rgba(34,211,238,0)' }
+              ])
+            },
+            data: res.points
+          }]
+        }, true);
+        this.histChart.resize();
+      },
+
+      /* ---------------- 设置 ---------------- */
+      async saveSettings() {
+        const values = {};
+        ['site_title', 'site_subtitle', 'history_days', 'refresh_ms', 'record_interval'].forEach((k) => { values[k] = String(this.settings[k] || ''); });
+        try {
+          await api.put('/settings', { values });
+          this.toast('设置已保存', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async changePwd() {
+        if (!this.pwd.new_password || this.pwd.new_password.length < 6) return this.toast('新密码至少 6 位', 'err');
+        if (this.pwd.new_password !== this.pwd.confirm) return this.toast('两次输入不一致', 'err');
+        try {
+          await api.post('/password', { old_password: this.pwd.old_password, new_password: this.pwd.new_password });
+          this.pwd = { old_password: '', new_password: '', confirm: '' };
+          this.toast('密码已修改', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async downloadBackup() {
+        try {
+          const data = await api.get('/backup');
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `ned-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      restoreBackup(ev) {
+        const file = ev.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          if (!confirm('导入会覆盖当前全部设备、点位和大屏配置，确定继续？')) return;
+          try {
+            const data = JSON.parse(reader.result);
+            await api.post('/restore', data);
+            await this.loadAll();
+            this.toast('配置已恢复', 'ok');
+          } catch (e) { this.toast('导入失败：' + e.message, 'err'); }
+        };
+        reader.readAsText(file);
+        ev.target.value = '';
+      },
+      async runSelftest() {
+        this.testingAll = true;
+        for (const d of this.devices) {
+          await this.testDevice(d);
+        }
+        this.testingAll = false;
+      }
+    },
+    async mounted() {
+      /* 支持 /admin?token=xxx&view=tags 直达（现场调试、书签收藏用），取到后立刻从地址栏抹掉 */
+      const q = new URLSearchParams(location.search);
+      if (q.get('token')) {
+        api.token = q.get('token');
+        this.token = api.token;
+        localStorage.setItem('ned_token', api.token);
+        history.replaceState({}, '', '/admin' + (q.get('view') ? '?view=' + q.get('view') : ''));
+      }
+      if (q.get('view') && this.menus.some((m) => m.key === q.get('view'))) this.view = q.get('view');
+
+      if (this.token) {
+        try {
+          await api.get('/me');
+          await this.loadAll();
+          this.go(this.view);
+        } catch (e) {
+          this.logout();
+        }
+      }
+      setInterval(() => { if (this.token) this.loadInfo(); }, 5000);
+      setInterval(() => { if (this.token && this.view === 'overview') this.loadAlarms(); }, 4000);
+    }
+  }).mount('#app');
+})();

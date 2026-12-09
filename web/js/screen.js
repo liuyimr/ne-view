@@ -1,0 +1,685 @@
+/* 数据大屏逻辑：REST 取配置 → WebSocket 推实时 → ECharts 渲染 */
+(function () {
+  const { createApp } = Vue;
+  const PALETTE = ['#22d3ee', '#3b82f6', '#a78bfa', '#34d399', '#f59e0b', '#f43f5e'];
+  const DESIGN_W = 1920, DESIGN_H = 1080;
+
+  function rgba(hex, a) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+  const pad = (n) => String(n).padStart(2, '0');
+
+  /* ---------- ECharts 容器组件 ---------- */
+  const VChart = {
+    props: { option: { type: Object, default: null } },
+    template: '<div ref="el" class="chart"></div>',
+    mounted() {
+      this.chart = echarts.init(this.$refs.el, null, { renderer: 'svg' });
+      this.render();
+      this._ro = new ResizeObserver(() => this.chart && this.chart.resize());
+      this._ro.observe(this.$refs.el);
+    },
+    watch: { option: { handler() { this.render(); }, deep: true } },
+    methods: {
+      render() {
+        if (this.chart && this.option) this.chart.setOption(this.option, true);
+      }
+    },
+    beforeUnmount() {
+      this._ro && this._ro.disconnect();
+      this.chart && this.chart.dispose();
+    }
+  };
+
+  createApp({
+    components: { VChart },
+    data() {
+      return {
+        screen: {}, widgets: [], tags: [], devices: [], settings: {},
+        screens: [], screenId: 1, pagerHidden: false, rotateTimer: null,
+        values: {}, devState: {}, alarms: {}, buf: {},
+        clock: '--:--:--', dateText: '', scale: 1, connected: false, ws: null,
+        logoOk: true,
+        /* 写值 / 登录 */
+        authToken: localStorage.getItem('ne_screen_token') || '',
+        authUser: localStorage.getItem('ne_screen_user') || '',
+        showLogin: false, loginBusy: false, loginErr: '',
+        loginForm: { username: 'admin', password: '', remember: true },
+        pendingTag: null,
+        writeDlg: { open: false, tag: null, value: '', busy: false, msg: '', state: '' },
+        toasts: [], toastSeq: 0
+      };
+    },
+    computed: {
+      tagMap() {
+        const map = {};
+        this.tags.forEach((t) => { map[t.id] = t; });
+        return map;
+      },
+      title() {
+        return this.screen.title || this.settings.site_title || 'NE 工业数据大屏';
+      },
+      subtitle() {
+        return this.screen.subtitle || this.settings.site_subtitle || 'INDUSTRIAL DATA CENTER';
+      },
+      onlineCount() {
+        return this.devices.filter((d) => this.devState[d.id] && this.devState[d.id].status === 'online').length;
+      },
+      alarmList() {
+        const order = { hihi: 0, high: 1, low: 2, lolo: 3 };
+        return Object.values(this.alarms).sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9) || b.ts - a.ts);
+      }
+    },
+    methods: {
+      pos(w) {
+        return {
+          left: (w.px_x || 0) + 'px',
+          top: (w.px_y || 0) + 'px',
+          width: (w.px_w || 240) + 'px',
+          height: (w.px_h || 130) + 'px',
+          zIndex: 2 + (w.z || 0)
+        };
+      },
+      kpiStyle(w) {
+        const box = Math.max(70, Number(w.px_h) || 130);
+        const size = w.options && w.options.font ? Number(w.options.font)
+          : Math.round(Math.min(66, Math.max(22, box * 0.36)));
+        return { fontSize: size + 'px' };
+      },
+      tagOf(id) { return this.tagMap[id]; },
+      deviceName(id) {
+        const d = this.devices.find((x) => x.id === id);
+        return d ? d.name.split('·')[0].trim() : '';
+      },
+      seriesName(t, counts) {
+        if (!counts[t.name] || counts[t.name] < 2) return t.name;
+        const dev = this.deviceName(t.device_id);
+        const m = dev.match(/^\d+#/);
+        const prefix = m ? m[0] : dev.replace(/\s+/g, '').slice(0, 3);
+        return `${prefix}${t.name}`;
+      },
+      nameCounts(items) {
+        const counts = {};
+        items.forEach((t) => { counts[t.name] = (counts[t.name] || 0) + 1; });
+        return counts;
+      },
+      valOf(id) { const v = this.values[id]; return v ? v.v : undefined; },
+      quality(id) { const v = this.values[id]; return v ? v.q : 'bad'; },
+      fmt(v, dec) {
+        if (v === null || v === undefined || v === '') return '--';
+        if (typeof v === 'boolean') return v ? '运行' : '停止';
+        const n = Number(v);
+        if (Number.isNaN(n)) return String(v);
+        const d = Math.max(0, Math.min(Number(dec) || 0, 4));
+        return n.toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d });
+      },
+      hhmmss(ts) {
+        const d = new Date(ts * 1000);
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      },
+      levelText(level) {
+        return { hihi: '高高', high: '高', low: '低', lolo: '低低' }[level] || level;
+      },
+      isAlarmCard(w) { return w.options && w.options.source === 'alarms'; },
+      kpiValue(w) {
+        if (this.isAlarmCard(w)) return this.alarmList.length;
+        const vals = (w.tags || []).map((id) => Number(this.valOf(id))).filter((n) => !Number.isNaN(n));
+        if (!vals.length) return null;
+        if (w.options && w.options.sum) return vals.reduce((a, b) => a + b, 0);
+        return vals[0];
+      },
+      rowLimit(w) {
+        const h = Number(w.px_h) || 130;
+        return Math.max(2, Math.floor((h - 70) / 28));
+      },
+      alarmRows(w) {
+        const h = Number(w.px_h) || 130;
+        return Math.max(1, Math.floor((h - 72) / 44));
+      },
+      ctrlRows(w) {
+        const h = Number(w.px_h) || 130;
+        return Math.max(1, Math.floor((h - 54) / 47));
+      },
+      tableRows(w) {
+        const h = Number(w.px_h) || 130;
+        return Math.max(1, Math.floor((h - 70) / 34));
+      },
+      statusChips(w) {
+        const h = Number(w.px_h) || 130;
+        return Math.max(1, Math.floor((h - 50) / 62));
+      },
+
+      /* ---------------- 写值 ---------------- */
+      isBoolTag(t) { return t && (t.data_type === 'bool'); },
+      writableTagOf(w) {
+        if (!['kpi', 'gauge'].includes(w.type)) return null;
+        const t = this.tagOf((w.tags || [])[0]);
+        return t && t.writable ? t : null;
+      },
+      ctrlTags(w) { return (w.tags || []).map((id) => this.tagOf(id)).filter((t) => t && t.writable); },
+      toast(msg, type) {
+        const id = ++this.toastSeq;
+        this.toasts.push({ id, msg, type: type || '' });
+        setTimeout(() => { this.toasts = this.toasts.filter((t) => t.id !== id); }, 3200);
+      },
+      openLogin() {
+        this.loginErr = '';
+        this.loginForm.password = '';
+        this.showLogin = true;
+      },
+      async doLogin() {
+        if (this.loginBusy) return;
+        this.loginBusy = true;
+        this.loginErr = '';
+        try {
+          const res = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: this.loginForm.username.trim(),
+              password: this.loginForm.password,
+              days: this.loginForm.remember ? 30 : 0
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || '登录失败');
+          this.authToken = data.token;
+          this.authUser = data.username;
+          localStorage.setItem('ne_screen_token', data.token);
+          localStorage.setItem('ne_screen_user', data.username);
+          this.showLogin = false;
+          this.toast(`已登录：${data.username}，可下发写值`, 'ok');
+          const tag = this.pendingTag;
+          this.pendingTag = null;
+          if (tag) this.openWrite(tag);
+        } catch (e) {
+          this.loginErr = e.message || '登录失败';
+        } finally {
+          this.loginBusy = false;
+        }
+      },
+      logout() {
+        this.authToken = '';
+        this.authUser = '';
+        localStorage.removeItem('ne_screen_token');
+        localStorage.removeItem('ne_screen_user');
+        this.toast('已退出，大屏恢复只读', '');
+      },
+      requireAuth(tag) {
+        if (this.authToken) return true;
+        this.pendingTag = tag;
+        this.openLogin();
+        return false;
+      },
+      askWrite(tag) {
+        if (!tag || !tag.writable) return;
+        if (!this.requireAuth(tag)) return;
+        this.openWrite(tag);
+      },
+      openWrite(tag) {
+        const cur = this.valOf(tag.id);
+        const isBool = this.isBoolTag(tag);
+        this.writeDlg = {
+          open: true, tag,
+          value: isBool ? (cur ? 1 : 0) : (cur === undefined || cur === null ? '' : String(cur)),
+          busy: false, msg: '', state: ''
+        };
+        this.$nextTick(() => {
+          const el = this.$refs.setterInput;
+          if (el) { el.focus(); el.select && el.select(); }
+        });
+      },
+      closeWrite() { this.writeDlg.open = false; },
+      stepValue(dir) {
+        const t = this.writeDlg.tag;
+        const base = Number(this.writeDlg.value) || 0;
+        const unitStep = Math.pow(10, -(Number(t && t.decimals) || 0)) || 1;
+        const step = unitStep >= 1 ? 1 : unitStep * 10;
+        const next = Math.round((base + dir * step) * 1e6) / 1e6;
+        this.writeDlg.value = String(next);
+      },
+      async submitWrite() {
+        const dlg = this.writeDlg;
+        if (dlg.busy || !dlg.tag) return;
+        const t = dlg.tag;
+        let value;
+        if (this.isBoolTag(t)) {
+          value = Number(dlg.value) !== 0;
+        } else {
+          value = Number(dlg.value);
+          if (Number.isNaN(value)) { dlg.state = 'err'; dlg.msg = '请输入数字'; return; }
+        }
+        dlg.busy = true;
+        dlg.state = '';
+        dlg.msg = '正在下发…';
+        try {
+          const res = await fetch(`/api/tags/${t.id}/write`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.authToken },
+            body: JSON.stringify({ value })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 401) {
+            this.authToken = '';
+            localStorage.removeItem('ne_screen_token');
+            throw new Error('登录已过期，请重新登录');
+          }
+          if (!res.ok) throw new Error(data.detail || '写入失败');
+          dlg.state = 'ok';
+          dlg.msg = '已下发，等待 PLC 回读…';
+          this.toast(`已下发 ${t.name} = ${value}${t.unit || ''}`, 'ok');
+          const before = this.valOf(t.id);
+          setTimeout(() => {
+            const now = this.valOf(t.id);
+            if (dlg.open && dlg.tag && dlg.tag.id === t.id) {
+              if (now === before && !this.isBoolTag(t)) {
+                dlg.msg = '已下发，但数值暂时没有变化（可能被 PLC 程序覆盖或写入地址不对）';
+                dlg.state = '';
+              } else {
+                dlg.msg = `回读确认：${this.fmt(now, t.decimals ?? 1)} ${t.unit || ''}`;
+                dlg.state = 'ok';
+              }
+            }
+          }, 1500);
+        } catch (e) {
+          dlg.state = 'err';
+          dlg.msg = e.message || '写入失败';
+          this.toast(e.message || '写入失败', 'err');
+        } finally {
+          dlg.busy = false;
+        }
+      },
+      async toggleBool(t) {
+        if (!this.requireAuth(t)) return;
+        const target = !(this.valOf(t.id) === true || this.valOf(t.id) === 1);
+        try {
+          const res = await fetch(`/api/tags/${t.id}/write`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.authToken },
+            body: JSON.stringify({ value: target })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 401) {
+            this.authToken = '';
+            localStorage.removeItem('ne_screen_token');
+            throw new Error('登录已过期，请重新登录');
+          }
+          if (!res.ok) throw new Error(data.detail || '写入失败');
+          this.toast(`${t.name} → ${target ? '运行' : '停止'}`, 'ok');
+        } catch (e) {
+          this.toast(e.message || '写入失败', 'err');
+        }
+      },
+
+      /* ---------------- 图表配置 ---------------- */
+      lineOption(w) {
+        const series = [];
+        const items = (w.tags || []).map((id) => this.tagOf(id)).filter(Boolean);
+        const counts = this.nameCounts(items);
+        (w.tags || []).forEach((id, i) => {
+          const t = this.tagOf(id);
+          if (!t) return;
+          const color = PALETTE[i % PALETTE.length];
+          series.push({
+            name: this.seriesName(t, counts), type: 'line', smooth: true, showSymbol: false, animation: false,
+            lineStyle: { width: 1.8, color },
+            itemStyle: { color },
+            areaStyle: {
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                { offset: 0, color: rgba(color, 0.26) },
+                { offset: 1, color: rgba(color, 0) }
+              ])
+            },
+            data: this.buf[String(id)] || []
+          });
+        });
+        return {
+          animation: false,
+          grid: { left: 46, right: 16, top: 30, bottom: 26 },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: 'rgba(8,20,36,.94)',
+            borderColor: 'rgba(56,189,248,.3)',
+            textStyle: { color: '#dbeafe', fontSize: 11 },
+            axisPointer: { lineStyle: { color: 'rgba(56,189,248,.35)' } }
+          },
+          legend: {
+            top: 2, right: 8, itemWidth: 10, itemHeight: 4, itemGap: 12,
+            textStyle: { color: '#8fb0d4', fontSize: 11 }
+          },
+          xAxis: {
+            type: 'time',
+            min: Date.now() - 5 * 60 * 1000,
+            max: Date.now() + 2000,
+            axisLine: { lineStyle: { color: 'rgba(56,189,248,.22)' } },
+            axisLabel: { color: '#6f8bad', fontSize: 10, formatter: '{HH}:{mm}:{ss}' },
+            splitLine: { show: false }
+          },
+          yAxis: {
+            type: 'value', scale: true,
+            axisLabel: { color: '#6f8bad', fontSize: 10 },
+            splitLine: { lineStyle: { color: 'rgba(56,189,248,.08)' } }
+          },
+          series
+        };
+      },
+
+      barOption(w) {
+        const items = (w.tags || []).map((id) => this.tagOf(id)).filter(Boolean);
+        const counts = this.nameCounts(items);
+        const names = items.map((t) => this.seriesName(t, counts)).map((n) => (n.length > 8 ? n.slice(0, 8) : n));
+        const data = items.map((t) => Number(this.valOf(t.id)) || 0);
+        const unit = (w.options && w.options.unit) || (items[0] ? items[0].unit : '');
+        return {
+          animationDuration: 320,
+          grid: { left: 46, right: 18, top: 26, bottom: 30 },
+          tooltip: {
+            trigger: 'axis', backgroundColor: 'rgba(8,20,36,.94)',
+            borderColor: 'rgba(56,189,248,.3)', textStyle: { color: '#dbeafe', fontSize: 11 },
+            valueFormatter: (v) => `${v} ${unit}`
+          },
+          xAxis: {
+            type: 'category', data: names,
+            axisLine: { lineStyle: { color: 'rgba(56,189,248,.22)' } },
+            axisTick: { show: false },
+            axisLabel: { color: '#8fb0d4', fontSize: 11 }
+          },
+          yAxis: {
+            type: 'value',
+            axisLabel: { color: '#6f8bad', fontSize: 10 },
+            splitLine: { lineStyle: { color: 'rgba(56,189,248,.08)' } }
+          },
+          series: [{
+            type: 'bar', barWidth: '42%', data,
+            itemStyle: {
+              borderRadius: [3, 3, 0, 0],
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                { offset: 0, color: '#22d3ee' },
+                { offset: 1, color: 'rgba(59,130,246,.25)' }
+              ])
+            },
+            label: {
+              show: true, position: 'top', color: '#bfe9ff', fontSize: 11,
+              formatter: (p) => (Number(p.value) || 0).toFixed(0)
+            }
+          }]
+        };
+      },
+
+      pieOption(w) {
+        const items = (w.tags || []).map((id) => this.tagOf(id)).filter(Boolean);
+        const counts = this.nameCounts(items);
+        const data = items.map((t, i) => ({
+          name: this.seriesName(t, counts), value: Math.abs(Number(this.valOf(t.id)) || 0),
+          itemStyle: { color: PALETTE[i % PALETTE.length] }
+        }));
+        const total = data.reduce((a, b) => a + b.value, 0);
+        return {
+          animationDuration: 400,
+          tooltip: {
+            trigger: 'item', backgroundColor: 'rgba(8,20,36,.94)',
+            borderColor: 'rgba(56,189,248,.3)', textStyle: { color: '#dbeafe', fontSize: 11 },
+            formatter: (p) => `${p.name}<br/>${p.value.toFixed(1)} (${p.percent}%)`
+          },
+          legend: {
+            bottom: 0, left: 'center', itemWidth: 8, itemHeight: 8, itemGap: 10,
+            textStyle: { color: '#8fb0d4', fontSize: 11 }
+          },
+          graphic: [{
+            type: 'text', left: 'center', top: '38%',
+            style: {
+              text: total.toFixed(0),
+              fill: '#eafcff', fontSize: 24, fontWeight: 600,
+              fontFamily: 'Bahnschrift, DIN Alternate, sans-serif', textAlign: 'center'
+            }
+          }, {
+            type: 'text', left: 'center', top: '50%',
+            style: { text: 'kW 合计', fill: '#5f7d9e', fontSize: 11, textAlign: 'center' }
+          }],
+          series: [{
+            type: 'pie', radius: ['48%', '68%'], center: ['50%', '44%'],
+            avoidLabelOverlap: true, label: { show: false },
+            labelLine: { show: false },
+            itemStyle: { borderColor: '#071120', borderWidth: 2 },
+            data
+          }]
+        };
+      },
+
+      gaugeOption(w) {
+        const t = this.tagOf((w.tags || [])[0]);
+        const value = Number(this.valOf((w.tags || [])[0])) || 0;
+        const min = w.options && w.options.min !== undefined ? w.options.min : 0;
+        const max = w.options && w.options.max !== undefined ? w.options.max : 100;
+        const unit = (w.options && w.options.unit) || (t ? t.unit : '');
+        return {
+          animationDuration: 500,
+          series: [{
+            type: 'gauge', min, max,
+            startAngle: 215, endAngle: -35, radius: '92%', center: ['50%', '58%'],
+            progress: {
+              show: true, width: 9, roundCap: true,
+              itemStyle: {
+                color: new echarts.graphic.LinearGradient(0, 0, 1, 1, [
+                  { offset: 0, color: '#22d3ee' },
+                  { offset: 1, color: '#3b82f6' }
+                ])
+              }
+            },
+            axisLine: { lineStyle: { width: 9, color: [[1, 'rgba(56,189,248,.12)']] } },
+            pointer: { width: 3, length: '56%', itemStyle: { color: '#8fe8ff' } },
+            anchor: { show: true, size: 8, itemStyle: { color: '#8fe8ff' } },
+            axisTick: { distance: -14, length: 4, lineStyle: { color: 'rgba(56,189,248,.3)' } },
+            splitLine: { distance: -16, length: 8, lineStyle: { color: 'rgba(56,189,248,.45)', width: 1.5 } },
+            axisLabel: { distance: 12, color: '#5f7d9e', fontSize: 10 },
+            detail: {
+              valueAnimation: true, offsetCenter: [0, '42%'],
+              formatter: (v) => `${Number(v).toFixed(1)}${unit ? ' ' + unit : ''}`,
+              color: '#eafcff', fontSize: 22,
+              fontFamily: 'Bahnschrift, DIN Alternate, sans-serif'
+            },
+            title: { show: false },
+            data: [{ value }]
+          }]
+        };
+      },
+
+      /* ---------------- 数据 ---------------- */
+      async boot() {
+        this.applyTokenFromUrl();
+        const q = new URLSearchParams(location.search);
+        const want = parseInt(q.get('screen') || '1', 10);
+        this.screenId = Number.isNaN(want) || want < 1 ? 1 : want;
+        const res = await fetch('/api/monitor/bootstrap?screen_id=' + this.screenId);
+        const boot = await res.json();
+        this.screen = boot.screen || {};
+        this.widgets = (boot.screen && boot.screen.widgets) || [];
+        this.screens = boot.screens || [];
+        if (this.screens.length && !this.screens.some((s) => s.id === this.screenId)) {
+          this.screenId = this.screens[0].id;
+          await this.loadScreen(this.screenId);
+        }
+        this.tags = boot.tags || [];
+        this.devices = boot.devices || [];
+        this.settings = boot.settings || {};
+        this.values = boot.values || {};
+        this.deviceStateApply({ devices: boot.device_state, stats: {} });
+        (boot.alarms || []).forEach((a) => { this.alarms[a.tag_id] = a; });
+        await this.prefill();
+        this.connectWS();
+        this.setupRotate();
+        this.hidePagerLater();
+      },
+
+      /* ---------- 多屏 ---------- */
+      async loadScreen(id) {
+        this.screenId = id;
+        try {
+          const r = await fetch('/api/screen?screen_id=' + id);
+          const s = await r.json();
+          this.screen = s || {};
+          this.widgets = (s && s.widgets) || [];
+          await this.prefill();
+        } catch (e) { /* 保持旧屏，等下一轮轮询 */ }
+        const url = new URL(location.href);
+        url.searchParams.set('screen', String(id));
+        history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
+      },
+      screenLabel(s) { return s.name || ('第 ' + s.id + ' 屏'); },
+      setupRotate() {
+        clearInterval(this.rotateTimer);
+        const opt = (this.screen && this.screen.options) || {};
+        const sec = Number(opt.rotate || 0);
+        if (sec > 0 && this.screens.length > 1) {
+          this.rotateTimer = setInterval(() => {
+            const ids = this.screens.map((s) => s.id);
+            const i = ids.indexOf(this.screenId);
+            this.loadScreen(ids[(i + 1) % ids.length]);
+          }, sec * 1000);
+        }
+      },
+      hidePagerLater() {
+        if (this.screens.length < 2) return;
+        setTimeout(() => { this.pagerHidden = true; }, 8000);
+      },
+      revealPager() {
+        this.pagerHidden = false;
+        clearTimeout(this._pagerT);
+        this._pagerT = setTimeout(() => { this.pagerHidden = true; }, 6000);
+      },
+
+      /* ←/→ 翻页，Home/End 跳到首/末屏（现场用无线键盘或遥控器很顺手） */
+      stepScreen(delta) {
+        if (this.screens.length < 2) return;
+        const ids = this.screens.map((s) => s.id);
+        const i = ids.indexOf(this.screenId);
+        const n = ids.length;
+        const next = ids[((i + delta) % n + n) % n];
+        this.loadScreen(next);
+        this.revealPager();
+      },
+      firstScreen() { this.screens.length && this.loadScreen(this.screens[0].id); this.revealPager(); },
+      lastScreen() {
+        const n = this.screens.length;
+        n && this.loadScreen(this.screens[n - 1].id);
+        this.revealPager();
+      },
+      onKey(e) {
+        const t = e.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+        if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); this.stepScreen(-1); }
+        else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); this.stepScreen(1); }
+        else if (e.key === 'Home') { e.preventDefault(); this.firstScreen(); }
+        else if (e.key === 'End') { e.preventDefault(); this.lastScreen(); }
+      },
+
+      /* 支持 http://ip:8000/?token=xxx 直接带登录态打开（一体机/开机自启用） */
+      async applyTokenFromUrl() {
+        const q = new URLSearchParams(location.search);
+        const t = q.get('token');
+        if (t) {
+          localStorage.setItem('ne_screen_token', t);
+          this.authToken = t;
+          history.replaceState(null, '', location.pathname);
+        }
+        if (!this.authToken) return;
+        try {
+          const r = await fetch('/api/me', { headers: { Authorization: 'Bearer ' + this.authToken } });
+          if (!r.ok) throw new Error('expired');
+          const me = await r.json();
+          this.authUser = me.username;
+          localStorage.setItem('ne_screen_user', me.username);
+        } catch (e) {
+          this.authToken = '';
+          this.authUser = '';
+          localStorage.removeItem('ne_screen_token');
+          localStorage.removeItem('ne_screen_user');
+        }
+      },
+
+      async prefill() {
+        const ids = new Set();
+        this.widgets.filter((w) => w.type === 'line').forEach((w) => (w.tags || []).forEach((id) => ids.add(id)));
+        await Promise.all([...ids].map(async (id) => {
+          try {
+            const r = await fetch(`/api/history?tag_id=${id}&hours=0.1&points=320`);
+            const h = await r.json();
+            if (h.points && h.points.length) this.buf[String(id)] = h.points;
+          } catch (e) { /* 忽略单点失败 */ }
+        }));
+      },
+
+      deviceStateApply(snap) {
+        const next = {};
+        Object.entries(snap.devices || {}).forEach(([id, d]) => {
+          const stats = (snap.stats || {})[id] || {};
+          next[id] = { ...d, latency: stats.latency ?? d.latency ?? null };
+        });
+        this.devState = next;
+      },
+
+      applySnapshot(snap) {
+        (snap.values || {}) && Object.entries(snap.values).forEach(([id, v]) => {
+          this.values[id] = v;
+          const arr = this.buf[id] || (this.buf[id] = []);
+          const last = arr[arr.length - 1];
+          if (!last || last[0] !== v.t) {
+            arr.push([v.t, typeof v.v === 'boolean' ? (v.v ? 1 : 0) : Number(v.v)]);
+            if (arr.length > 360) arr.splice(0, arr.length - 360);
+          }
+        });
+        this.deviceStateApply(snap);
+        this.alarms = {};
+        Object.values(snap.alarms || {}).forEach((a) => { this.alarms[a.tag_id] = a; });
+        this.connected = true;
+      },
+
+      connectWS() {
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        const ws = new WebSocket(`${proto}://${location.host}/ws`);
+        this.ws = ws;
+        ws.onmessage = (ev) => {
+          try { this.applySnapshot(JSON.parse(ev.data)); } catch (e) { /* ignore */ }
+        };
+        ws.onclose = () => {
+          this.connected = false;
+          setTimeout(() => this.connectWS(), 2000);
+        };
+        ws.onerror = () => ws.close();
+      },
+
+      tick() {
+        const d = new Date();
+        this.clock = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        const week = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.getDay()];
+        this.dateText = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${week}`;
+      },
+
+      resize() {
+        this.scale = Math.min(window.innerWidth / DESIGN_W, window.innerHeight / DESIGN_H);
+      }
+    },
+    mounted() {
+      this.tick();
+      this.timer = setInterval(this.tick, 1000);
+      window.addEventListener('resize', this.resize);
+      this._mm = (e) => {
+        if (this.screens.length > 1 && e.clientY > window.innerHeight - 140) this.revealPager();
+      };
+      window.addEventListener('mousemove', this._mm);
+      this._kd = (e) => this.onKey(e);
+      window.addEventListener('keydown', this._kd);
+      this.resize();
+      this.boot().catch((e) => console.error(e));
+    },
+    beforeUnmount() {
+      clearInterval(this.timer);
+      clearInterval(this.rotateTimer);
+      window.removeEventListener('resize', this.resize);
+      window.removeEventListener('mousemove', this._mm);
+      this._kd && window.removeEventListener('keydown', this._kd);
+      this.ws && this.ws.close();
+    }
+  }).mount('#app');
+})();

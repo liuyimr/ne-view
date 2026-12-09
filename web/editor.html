@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NE 大屏可视化编辑器</title>
+<link rel="icon" type="image/svg+xml" href="/img/favicon.svg">
+<link rel="stylesheet" href="/css/editor.css">
+</head>
+<body>
+<div id="app" v-cloak>
+  <header class="tb">
+    <div class="brand"><span class="lg" v-if="!logoOk">NE</span><img v-else class="lg-img" src="/img/logo.png" alt="NEWE" @error="logoOk = false">可视化编辑器<span>1920 × 1080</span></div>
+
+    <div class="screens">
+      <button v-for="s in screens" :key="s.id" :class="{ on: s.id === screenId }"
+              @click="switchScreen(s.id)" :title="s.title || s.name">{{ s.name }}</button>
+      <button class="add" @click="newScreen">＋ 新建屏</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="tools">
+      <button @click="undo" :disabled="!canUndo" title="撤销 Ctrl+Z">↶</button>
+      <button @click="redo" :disabled="!canRedo" title="重做 Ctrl+Shift+Z">↷</button>
+      <span class="zoom">
+        <button @click="fitZoom" title="适应窗口">适应</button>
+        <button @click="zoomStep(-1)">−</button><b>{{ Math.round(zoom * 100) }}%</b><button @click="zoomStep(1)">＋</button>
+      </span>
+      <button class="ghost" @click="preview" title="新窗口打开大屏预览">预览</button>
+      <button class="primary" :class="{ dirty: dirty }" :disabled="saving" @click="save">
+        {{ saving ? '保存中…' : (dirty ? '保存 *' : '已保存') }}
+      </button>
+    </div>
+  </header>
+
+  <div class="main">
+    <!-- 组件库 -->
+    <aside class="lib">
+      <div class="lib-t">组件库 · 拖入画布</div>
+      <div class="lib-g">
+        <div v-for="t in LIB" :key="t.type" class="lib-i" draggable="true"
+             @dragstart="onDragStart($event, t)" @click="addWidget(t)">
+          <span class="ico">{{ t.icon }}</span>
+          <span>{{ t.name }}</span>
+        </div>
+      </div>
+      <div class="tip">
+        单击组件直接加到画布中间<br>
+        拖动可精确落位<br>
+        选中后方向键微调、Delete 删除<br>
+        Ctrl+D 复制、Ctrl+Z 撤销
+      </div>
+    </aside>
+
+    <!-- 画布 -->
+    <div class="canvas-wrap" ref="wrap">
+      <div class="canvas-box" :style="boxStyle">
+        <div class="canvas" ref="canvas" :style="canvasStyle"
+             @mousedown.self="select(null)" @drop.prevent="onDrop" @dragover.prevent>
+          <div class="hdr-ghost">
+            <div class="hg-title">{{ screen.title || settings.site_title || '大屏标题' }}</div>
+            <div class="hg-sub">{{ screen.subtitle || settings.site_subtitle || 'NE INDUSTRIAL DATA CENTER' }}</div>
+          </div>
+
+          <div v-for="w in widgets" :key="w.id" class="w"
+               :class="{ sel: w.id === selId }" :style="wStyle(w)"
+               @mousedown.stop="startMove($event, w)" @click.stop="select(w)">
+            <div class="w-inner">
+              <!-- 类型骨架预览 -->
+              <div v-if="w.type === 'kpi'" class="w-ph ph-kpi">88.8</div>
+              <div v-else-if="w.type === 'line'" class="w-ph ph-line">
+                <svg viewBox="0 0 100 40" preserveAspectRatio="none">
+                  <polyline points="0,32 12,26 24,29 36,18 48,22 60,12 72,16 84,8 100,11"
+                            fill="none" stroke="#22d3ee" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+                  <polyline points="0,36 14,33 28,35 42,27 56,30 70,24 84,26 100,20"
+                            fill="none" stroke="#3b82f6" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".7"/>
+                </svg>
+              </div>
+              <div v-else-if="w.type === 'bar'" class="w-ph ph-bar">
+                <i v-for="n in 6" :key="n" :style="{ height: [42, 66, 54, 80, 60, 90][n - 1] + '%' }"></i>
+              </div>
+              <div v-else-if="w.type === 'pie'" class="w-ph ph-pie"><i></i></div>
+              <div v-else-if="w.type === 'gauge'" class="w-ph ph-gauge"><i></i></div>
+              <div v-else-if="w.type === 'table'" class="w-ph ph-table">
+                <i v-for="n in 6" :key="n"></i>
+              </div>
+              <div v-else-if="w.type === 'control'" class="w-ph ph-control">
+                <i v-for="n in 2" :key="n"></i>
+              </div>
+              <div v-else-if="w.type === 'alarms'" class="w-ph ph-alarms">
+                <i v-for="n in 2" :key="n"></i>
+              </div>
+              <div v-else-if="w.type === 'status'" class="w-ph ph-status">
+                <i v-for="n in 3" :key="n"></i>
+              </div>
+              <div v-else-if="w.type === 'text'" class="w-ph ph-text">
+                <b>{{ w.title || '标题文字' }}</b><small>{{ w.subtitle }}</small>
+              </div>
+              <div v-else class="w-ph ph-kpi">?</div>
+
+              <div class="w-meta">
+                <b>{{ w.title || typeName(w.type) }}</b>
+                <span v-if="w.tags && w.tags.length">{{ w.tags.length }} 点位</span>
+              </div>
+            </div>
+
+            <div v-if="w.id === selId" class="handles">
+              <i v-for="h in HANDLES" :key="h" :class="'h-' + h" @mousedown.stop="startResize($event, w, h)"></i>
+            </div>
+          </div>
+
+          <div v-if="!widgets.length" class="canvas-empty">
+            画布还是空的<br>从左侧把组件拖进来，或单击组件快速添加
+          </div>
+
+          <div v-if="guides.v !== null" class="guide v" :style="{ left: guides.v + 'px' }"></div>
+          <div v-if="guides.h !== null" class="guide h" :style="{ top: guides.h + 'px' }"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 属性 -->
+    <aside class="props">
+      <div class="sec">
+        <div class="sec-t"><span>当前屏幕</span><span>{{ widgets.length }} 个组件</span></div>
+        <div class="row"><label>名称</label><input type="text" v-model="screen.name" @focus="snap" placeholder="页面标签名"></div>
+        <div class="row"><label>大标题</label><input type="text" v-model="screen.title" @focus="snap" :placeholder="settings.site_title || 'NE 工业数据大屏'"></div>
+        <div class="row"><label>副标题</label><input type="text" v-model="screen.subtitle" @focus="snap" :placeholder="settings.site_subtitle || 'INDUSTRIAL DATA CENTER'"></div>
+        <div class="hint">标题留空时，大屏沿用「系统设置」里的站点标题（当前：{{ settings.site_title || 'NE 工业数据大屏' }}）。</div>
+        <div class="row"><label>轮播</label><input type="number" min="0" max="3600" step="5" v-model.number="screen.options.rotate" @focus="snap">
+          <span style="font-size:11px;color:#55708c">秒</span></div>
+        <div class="hint">0 = 不自动轮播；多屏时大屏底部会出现页面切换按钮。</div>
+        <div class="btn-row" style="margin-top:8px">
+          <button @click="duplicateScreen">复制本屏</button>
+          <button class="danger" @click="removeScreen">删除本屏</button>
+        </div>
+      </div>
+
+      <div class="sec" v-if="sel">
+        <div class="sec-t">
+          <span>{{ typeName(sel.type) }}</span>
+          <span>#{{ sel.id }}</span>
+        </div>
+        <div class="row"><label>标题</label><input type="text" v-model="sel.title" @focus="snap"></div>
+        <div class="row"><label>副标题</label><input type="text" v-model="sel.subtitle" @focus="snap"></div>
+
+        <div class="grid2" style="margin-bottom:8px">
+          <div class="row" style="margin:0"><label>X</label><input type="number" v-model.number="sel.px_x" @focus="snap"></div>
+          <div class="row" style="margin:0"><label>Y</label><input type="number" v-model.number="sel.px_y" @focus="snap"></div>
+          <div class="row" style="margin:0"><label>宽</label><input type="number" min="60" v-model.number="sel.px_w" @focus="snap"></div>
+          <div class="row" style="margin:0"><label>高</label><input type="number" min="48" v-model.number="sel.px_h" @focus="snap"></div>
+        </div>
+
+        <div class="btn-row">
+          <button @click="bringForward">上移一层</button>
+          <button @click="sendBackward">下移一层</button>
+          <button @click="duplicateWidget">复制</button>
+          <button @click="centerH">水平居中</button>
+          <button class="danger" @click="removeWidget">删除</button>
+        </div>
+
+        <!-- 数值类属性 -->
+        <template v-if="sel.type === 'kpi'">
+          <div class="row" style="margin-top:10px"><label>单位</label><input type="text" v-model="sel.options.unit" @focus="snap" placeholder="件/h"></div>
+          <div class="row"><label>小数位</label><input type="number" min="0" max="4" v-model.number="sel.options.decimals" @focus="snap"></div>
+          <div class="row"><label>颜色</label><input type="color" v-model="sel.options.color" @focus="snap">
+            <input type="text" v-model="sel.options.color" @focus="snap"></div>
+          <div class="row"><label>字号</label><input type="number" min="16" max="120" v-model.number="sel.options.font" @focus="snap" placeholder="自动"></div>
+          <div class="row" v-if="(sel.tags || []).length > 1"><label>求和</label>
+            <select v-model="sel.options.sum" @focus="snap"><option :value="false">取第一个点位</option><option :value="true">多点位求和</option></select></div>
+        </template>
+
+        <template v-if="sel.type === 'gauge'">
+          <div class="row" style="margin-top:10px"><label>最小</label><input type="number" v-model.number="sel.options.min" @focus="snap"></div>
+          <div class="row"><label>最大</label><input type="number" v-model.number="sel.options.max" @focus="snap"></div>
+          <div class="row"><label>单位</label><input type="text" v-model="sel.options.unit" @focus="snap"></div>
+        </template>
+
+        <template v-if="sel.type === 'bar'">
+          <div class="row" style="margin-top:10px"><label>单位</label><input type="text" v-model="sel.options.unit" @focus="snap"></div>
+        </template>
+
+        <template v-if="sel.type === 'text'">
+          <div class="row" style="margin-top:10px"><label>字号</label><input type="number" min="12" max="120" v-model.number="sel.options.font" @focus="snap"></div>
+          <div class="row"><label>颜色</label><input type="color" v-model="sel.options.color" @focus="snap"></div>
+        </template>
+
+        <!-- 点位绑定 -->
+        <template v-if="needsTags(sel.type)">
+          <div class="sec-t" style="margin-top:14px">
+            <span>点位绑定</span>
+            <span>{{ sel.type === 'gauge' ? '单选' : '可多选' }}{{ sel.type === 'control' ? ' · 仅可写' : '' }}</span>
+          </div>
+          <div class="picker">
+            <div class="picker-hd"><input type="text" v-model="tagSearch" placeholder="搜索点位 / 设备 / 地址"></div>
+            <div class="picker-list">
+              <template v-for="g in tagGroups" :key="g.device">
+                <div class="picker-g">{{ g.device }}</div>
+                <div v-for="t in g.tags" :key="t.id" class="picker-i" :class="{ on: isPicked(t.id) }" @click="toggleTag(t)">
+                  <i>{{ isPicked(t.id) ? '✓' : '' }}</i>
+                  <span>{{ t.name }}</span>
+                  <em>{{ t.address }}</em>
+                </div>
+              </template>
+              <div v-if="!tagGroups.length" class="picker-g">没有匹配的点位</div>
+            </div>
+          </div>
+          <div class="picked">
+            <span v-for="t in pickedTags" :key="t.id">{{ t.name }}<b @click="toggleTag(t)">×</b></span>
+          </div>
+          <div class="hint">{{ sel.type === 'control' ? '控制组件只显示“允许写入”的点位，BOOL 点位显示为开关。' : '同一个组件里点位过多会挤，建议控制在 6 个以内。' }}</div>
+        </template>
+      </div>
+
+      <div class="sec" v-else>
+        <div class="sec-t">组件属性</div>
+        <div class="empty-props">
+          先在画布上点一个组件。<br>
+          拖动组件移动位置，拖四周小方块改尺寸；<br>
+          移动时会自动吸附并对齐到其它组件。
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 登录 -->
+  <div v-if="needLogin" class="mask">
+    <div class="dlg">
+      <div class="dlg-hd">编辑器登录</div>
+      <div class="dlg-bd">
+        <label>账号</label><input type="text" v-model="login.username" @keyup.enter="doLogin">
+        <label>密码</label><input type="password" v-model="login.password" @keyup.enter="doLogin">
+        <div class="err">{{ login.err }}</div>
+      </div>
+      <div class="dlg-ft">
+        <button @click="location.href='/admin'">去后台</button>
+        <button class="go" @click="doLogin">登录</button>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="toast.msg" class="toast" :class="toast.type">{{ toast.msg }}</div>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/js/editor.js"></script>
+</body>
+</html>

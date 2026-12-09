@@ -1,0 +1,353 @@
+"""采集引擎：每台设备一个线程，负责连接、轮询、断线重连、报警判定与历史入库。"""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+from typing import Any
+
+from . import db
+from .drivers import DriverError, create_driver
+
+ALARM_LEVELS = {"hihi": "高高限", "high": "高限", "low": "低限", "lolo": "低低限"}
+RETRY_SECONDS = 5.0
+
+
+class Runtime:
+    """全局运行态：所有线程共享，WebSocket / API 从这里取快照。"""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.values: dict[int, dict] = {}
+        self.devices: dict[int, dict] = {}
+        self.alarms: dict[int, dict] = {}
+        self.stats: dict[int, dict] = {}
+        self.workers: dict[int, "DeviceWorker"] = {}
+        self.started = False
+        self.history_q: queue.Queue = queue.Queue(maxsize=20000)
+        self._hist_last: dict[int, tuple[float, Any]] = {}
+        self.record_interval = 5.0
+
+    # ---------------------------------------------------------- 生命周期
+    def start(self) -> None:
+        if self.started:
+            return
+        self.started = True
+        try:
+            self.record_interval = max(1.0, float(db.get_setting("record_interval", "5") or 5))
+        except ValueError:
+            self.record_interval = 5.0
+        threading.Thread(target=self._history_writer, name="history-writer", daemon=True).start()
+        threading.Thread(target=self._housekeeper, name="housekeeper", daemon=True).start()
+        for dev in db.query("SELECT * FROM devices"):
+            self.reload_device(dev["id"])
+
+    def stop(self) -> None:
+        for worker in list(self.workers.values()):
+            worker.stop()
+        self.workers.clear()
+
+    def reload_device(self, device_id: int) -> None:
+        old = self.workers.pop(device_id, None)
+        if old:
+            old.stop()
+            old.join(timeout=3)
+        dev = db.one("SELECT * FROM devices WHERE id=?", (device_id,))
+        with self.lock:
+            if not dev:
+                self.devices.pop(device_id, None)
+                return
+            self.devices[device_id] = {
+                "id": device_id,
+                "status": "offline",
+                "error": "",
+                "last_ok": 0,
+                "points": 0,
+            }
+        if dev["enabled"]:
+            worker = DeviceWorker(dev, self)
+            self.workers[device_id] = worker
+            worker.start()
+
+    def remove_device(self, device_id: int) -> None:
+        old = self.workers.pop(device_id, None)
+        if old:
+            old.stop()
+        with self.lock:
+            self.devices.pop(device_id, None)
+            for tid in [k for k, v in self.values.items() if v.get("device_id") == device_id]:
+                self.values.pop(tid, None)
+
+    def bump_tags(self, device_id: int) -> None:
+        worker = self.workers.get(device_id)
+        if worker:
+            worker.refresh_tags()
+
+    # ---------------------------------------------------------- 数据写入
+    def apply(self, device_id: int, tags: list[dict], values: dict[int, Any], error: str = "") -> None:
+        now = int(time.time() * 1000)
+        with self.lock:
+            for tag in tags:
+                tid = tag["id"]
+                if tid in values:
+                    self.values[tid] = {
+                        "v": values[tid],
+                        "t": now,
+                        "q": "good",
+                        "device_id": device_id,
+                        "e": "",
+                    }
+                elif tag.get("_error"):
+                    self.values[tid] = {
+                        "v": self.values.get(tid, {}).get("v"),
+                        "t": now,
+                        "q": "bad",
+                        "device_id": device_id,
+                        "e": tag.get("_error"),
+                    }
+        for tag in tags:
+            tid = tag["id"]
+            if tid in values:
+                self._check_alarm(tag, values[tid])
+                self._record(tag, values[tid])
+
+    def _record(self, tag: dict, value: Any) -> None:
+        if not tag.get("record"):
+            return
+        if isinstance(value, bool):
+            value = 1.0 if value else 0.0
+        elif isinstance(value, str):
+            return
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return
+        tid = tag["id"]
+        now = time.time()
+        interval = self.record_interval
+        last = self._hist_last.get(tid)
+        # 按固定采样周期落库（默认 5 秒），避免高频点位把库撑爆
+        if last and (now - last[0]) < interval:
+            return
+        self._hist_last[tid] = (now, numeric)
+        try:
+            self.history_q.put_nowait((tid, int(now), numeric))
+        except queue.Full:
+            pass
+
+    def _check_alarm(self, tag: dict, value: Any) -> None:
+        if not tag.get("alarm_enabled") or isinstance(value, str):
+            return
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return
+        level = None
+        hihi, high = tag.get("alarm_hihi"), tag.get("alarm_high")
+        low, lolo = tag.get("alarm_low"), tag.get("alarm_lolo")
+        if hihi is not None and v >= hihi:
+            level = "hihi"
+        elif high is not None and v >= high:
+            level = "high"
+        elif lolo is not None and v <= lolo:
+            level = "lolo"
+        elif low is not None and v <= low:
+            level = "low"
+
+        tid = tag["id"]
+        with self.lock:
+            current = self.alarms.get(tid)
+            if current and current.get("level") == level:
+                return
+        if level is None:
+            if current:
+                db.execute("UPDATE alarms SET cleared_at=? WHERE id=?", (int(time.time()), current["id"]))
+                with self.lock:
+                    self.alarms.pop(tid, None)
+            return
+
+        now = int(time.time())
+        msg = f"{tag['name']} {ALARM_LEVELS[level]}：{v:g}{tag.get('unit') or ''}"
+        if current:
+            db.execute("UPDATE alarms SET cleared_at=? WHERE id=?", (now, current["id"]))
+        aid = db.execute(
+            "INSERT INTO alarms(tag_id, device_id, level, message, value, ts, ack) VALUES(?,?,?,?,?,?,0)",
+            (tid, tag["device_id"], level, msg, v, now),
+        )
+        with self.lock:
+            self.alarms[tid] = {
+                "id": aid,
+                "tag_id": tid,
+                "device_id": tag["device_id"],
+                "level": level,
+                "message": msg,
+                "value": v,
+                "ts": now,
+            }
+
+    # ---------------------------------------------------------- 快照
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {
+                "ts": int(time.time() * 1000),
+                "values": self.values.copy(),
+                "devices": {k: dict(v) for k, v in self.devices.items()},
+                "alarms": {k: dict(v) for k, v in self.alarms.items()},
+                "stats": {k: dict(v) for k, v in self.stats.items()},
+            }
+
+    # ---------------------------------------------------------- 后台任务
+    def _history_writer(self) -> None:
+        batch: list[tuple[int, int, float]] = []
+        while True:
+            try:
+                item = self.history_q.get(timeout=2)
+                batch.append(item)
+                while len(batch) < 500:
+                    batch.append(self.history_q.get_nowait())
+            except queue.Empty:
+                pass
+            if batch:
+                try:
+                    db.execute_many("INSERT INTO history(tag_id, ts, value) VALUES(?,?,?)", batch)
+                except Exception:           # noqa: BLE001
+                    pass
+                batch = []
+
+    def _housekeeper(self) -> None:
+        while True:
+            try:
+                days = int(db.get_setting("history_days", "30") or 30)
+                cutoff = int(time.time()) - days * 86400
+                try:
+                    self.record_interval = max(1.0, float(db.get_setting("record_interval", "5") or 5))
+                except ValueError:
+                    pass
+                db.execute("DELETE FROM history WHERE ts < ?", (cutoff,))
+                db.execute("DELETE FROM alarms WHERE cleared_at IS NOT NULL AND cleared_at < ?", (cutoff,))
+                # 操作日志单独保留 180 天（审计需要，比历史曲线长）
+                db.execute("DELETE FROM oplogs WHERE ts < ?", (int(time.time()) - 180 * 86400,))
+            except Exception:               # noqa: BLE001
+                pass
+            time.sleep(3600)
+
+
+class DeviceWorker(threading.Thread):
+    def __init__(self, device: dict, runtime: Runtime):
+        super().__init__(daemon=True, name=f"dev-{device['id']}")
+        self.device = device
+        self.rt = runtime
+        self._stop = threading.Event()
+        self._tags_dirty = True
+        self._tags: list[dict] = []
+        self._driver = None
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def refresh_tags(self) -> None:
+        self._tags_dirty = True
+
+    def _load_tags(self) -> list[dict]:
+        rows = db.query("SELECT * FROM tags WHERE device_id=? ORDER BY sort, id", (self.device["id"],))
+        for row in rows:
+            row["_error"] = ""
+            row["device_id"] = self.device["id"]
+        return rows
+
+    def _set_status(self, status: str, error: str = "") -> None:
+        with self.rt.lock:
+            info = self.rt.devices.setdefault(self.device["id"], {"id": self.device["id"]})
+            changed = info.get("status") != status
+            info["status"] = status
+            info["error"] = error
+            if status == "online":
+                info["last_ok"] = int(time.time())
+        if changed:
+            db.execute(
+                "UPDATE devices SET status=?, last_error=?, last_ok=? WHERE id=?",
+                (status, error[:500], int(time.time()), self.device["id"]),
+            )
+
+    def run(self) -> None:
+        cfg = json.loads(self.device.get("config") or "{}")
+        interval = float(self.device.get("poll_interval") or 1.0)
+        while not self._stop.is_set():
+            try:
+                self._driver = create_driver(self.device["driver"], cfg)
+                self._driver.connect()
+            except Exception as exc:        # noqa: BLE001
+                self._set_status("error", str(exc))
+                self._stop.wait(RETRY_SECONDS)
+                continue
+
+            self._tags_dirty = True
+            self._set_status("online", "")
+            cycle_errors = 0
+            while not self._stop.is_set():
+                if self._tags_dirty:
+                    self._tags = self._load_tags()
+                    self._tags_dirty = False
+                    with self.rt.lock:
+                        info = self.rt.devices.setdefault(self.device["id"], {})
+                        info["points"] = len(self._tags)
+                if not self._tags:
+                    self._stop.wait(1.0)
+                    continue
+
+                started = time.time()
+                try:
+                    values = self._driver.read_tags(self._tags)
+                    self.rt.apply(self.device["id"], self._tags, values)
+                    with self.rt.lock:
+                        st = self.rt.stats.setdefault(self.device["id"], {})
+                        st["latency"] = int((time.time() - started) * 1000)
+                        st["reads"] = int(st.get("reads", 0)) + 1
+                    cycle_errors = 0
+                    if self.rt.devices.get(self.device["id"], {}).get("status") != "online":
+                        self._set_status("online", "")
+                except DriverError as exc:
+                    cycle_errors += 1
+                    self._set_status("error", str(exc))
+                    break
+                except Exception as exc:    # noqa: BLE001
+                    cycle_errors += 1
+                    self._set_status("error", f"{type(exc).__name__}: {exc}")
+                    if cycle_errors >= 3:
+                        break
+
+                elapsed = time.time() - started
+                self._stop.wait(max(0.05, interval - elapsed))
+
+            try:
+                if self._driver:
+                    self._driver.close()
+            except Exception:               # noqa: BLE001
+                pass
+            if not self._stop.is_set():
+                self._stop.wait(RETRY_SECONDS)
+            else:
+                break
+        self._set_status("offline", "")
+
+
+runtime = Runtime()
+
+
+def write_tag_value(tag: dict, value: Any) -> Any:
+    """写值走独立短连接，避免与采集线程抢同一个 socket。返回写后回读值（读不到返回 None）。"""
+    dev = db.one("SELECT * FROM devices WHERE id=?", (tag["device_id"],))
+    if not dev:
+        raise DriverError("点位所属设备不存在")
+    driver = create_driver(dev["driver"], json.loads(dev["config"] or "{}"))
+    driver.connect()
+    try:
+        driver.write_tag(tag, value)
+        try:
+            back = driver.read_tags([tag]) or {}
+            return back.get(int(tag.get("id", 0)))
+        except Exception:
+            return None
+    finally:
+        driver.close()

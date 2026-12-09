@@ -1,0 +1,820 @@
+"""REST 接口层。读写分离：看板类只读接口开放，配置类写接口需登录。"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import platform
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from . import db, engine
+from .config import TOKEN_TTL
+from .drivers import DriverError, TYPE_OPTIONS, create_driver, driver_meta
+from .security import make_token, verify_token
+
+router = APIRouter(prefix="/api")
+START_TS = time.time()
+APP_VERSION = "1.2.0"
+
+TAG_COLUMNS = [
+    "name", "address", "data_type", "word_order", "scale", "offset", "decimals", "unit",
+    "length", "writable", "record", "sim", "alarm_enabled", "alarm_hihi", "alarm_high",
+    "alarm_low", "alarm_lolo", "sort",
+]
+
+
+# ------------------------------------------------------------------ 鉴权
+def current_user(authorization: str | None = Header(default=None),
+                 token: str | None = Query(default=None)) -> dict:
+    raw = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw = authorization[7:].strip()
+    raw = raw or token
+    payload = verify_token(raw)
+    if not payload:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    return payload
+
+
+# ------------------------------------------------------------------ 模型
+class LoginIn(BaseModel):
+    username: str
+    password: str
+    days: int = 0          # >0 时签发长有效期令牌（大屏一体机用，最长 365 天）
+
+
+class PasswordIn(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=6)
+
+
+class DeviceIn(BaseModel):
+    name: str
+    driver: str
+    config: dict[str, Any] = {}
+    poll_interval: float = 1.0
+    enabled: bool = True
+
+
+class TagIn(BaseModel):
+    device_id: int | None = None
+    name: str
+    address: str
+    data_type: str = "auto"
+    word_order: str = "auto"
+    scale: float = 1
+    offset: float = 0
+    decimals: int = 2
+    unit: str = ""
+    length: int = 0
+    writable: bool = False
+    record: bool = True
+    sim: str = ""
+    alarm_enabled: bool = True
+    alarm_hihi: float | None = None
+    alarm_high: float | None = None
+    alarm_low: float | None = None
+    alarm_lolo: float | None = None
+    sort: int = 0
+
+
+class BatchTagsIn(BaseModel):
+    device_id: int
+    text: str
+
+
+class WidgetIn(BaseModel):
+    screen_id: int = 1
+    type: str
+    title: str = ""
+    subtitle: str = ""
+    tags: list[int] = []
+    options: dict[str, Any] = {}
+    x: int = 0
+    y: int = 0
+    w: int = 3
+    h: int = 2
+    px_x: int | None = None
+    px_y: int | None = None
+    px_w: int | None = None
+    px_h: int | None = None
+    z: int = 0
+    sort: int = 0
+
+
+class ScreenIn(BaseModel):
+    name: str = "主屏"
+    title: str = ""
+    subtitle: str = ""
+    options: dict[str, Any] = {}
+    sort: int = 0
+
+
+class SettingsIn(BaseModel):
+    values: dict[str, str]
+
+
+class WriteIn(BaseModel):
+    value: Any
+
+
+class LayoutIn(BaseModel):
+    items: list[dict] = []
+
+
+# ------------------------------------------------------------------ 工具
+def _device_out(row: dict) -> dict:
+    out = dict(row)
+    try:
+        out["config"] = json.loads(row.get("config") or "{}")
+    except json.JSONDecodeError:
+        out["config"] = {}
+    out["enabled"] = bool(row.get("enabled"))
+    return out
+
+
+def _tag_out(row: dict) -> dict:
+    out = dict(row)
+    for key in ("writable", "record", "alarm_enabled"):
+        out[key] = bool(row.get(key))
+    return out
+
+
+def _widget_out(row: dict) -> dict:
+    out = dict(row)
+    try:
+        out["tags"] = json.loads(row.get("tags") or "[]")
+    except json.JSONDecodeError:
+        out["tags"] = []
+    try:
+        out["options"] = json.loads(row.get("options") or "{}")
+    except json.JSONDecodeError:
+        out["options"] = {}
+    if not (row.get("px_w") or 0) or not (row.get("px_h") or 0):
+        px = db.px_from_grid(row.get("x") or 0, row.get("y") or 0,
+                             max(1, row.get("w") or 3), max(1, row.get("h") or 2))
+        out["px_x"], out["px_y"], out["px_w"], out["px_h"] = px
+    out["px_x"] = int(out.get("px_x") or 0)
+    out["px_y"] = int(out.get("px_y") or 0)
+    out["px_w"] = int(out.get("px_w") or 240)
+    out["px_h"] = int(out.get("px_h") or 130)
+    out["z"] = int(row.get("z") or 0)
+    return out
+
+
+def _client_ip(request: Request | None) -> str:
+    if request is None:
+        return ""
+    try:
+        fwd = request.headers.get("x-forwarded-for") or ""
+        if fwd:
+            return fwd.split(",")[0].strip()
+        return request.client.host if request.client else ""
+    except Exception:                       # noqa: BLE001
+        return ""
+
+
+def _refresh_runtime(device_id: int) -> None:
+    try:
+        engine.runtime.reload_device(device_id)
+    except Exception:                       # noqa: BLE001
+        pass
+
+
+# ------------------------------------------------------------------ 登录
+@router.post("/login")
+def login(body: LoginIn, request: Request):
+    user = db.one("SELECT * FROM users WHERE username=?", (body.username.strip(),))
+    if not user or not db.verify_password(body.password, user["password_hash"], user["salt"]):
+        db.oplog(kind="login", username=body.username.strip(), ok=False,
+                 message="用户名或密码错误", ip=_client_ip(request))
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    days = max(0, min(int(body.days or 0), 365))
+    ttl = days * 86400 if days else TOKEN_TTL
+    db.oplog(kind="login", username=user["username"], ok=True,
+             message=f"登录成功（有效期 {ttl // 3600} 小时）", ip=_client_ip(request))
+    return {
+        "token": make_token(user["username"], user["role"], ttl=ttl),
+        "username": user["username"],
+        "role": user["role"],
+        "expires_in": ttl,
+    }
+
+
+@router.get("/me")
+def me(user: dict = Depends(current_user)):
+    return {"username": user["u"], "role": user["r"]}
+
+
+@router.post("/password")
+def change_password(body: PasswordIn, user: dict = Depends(current_user)):
+    row = db.one("SELECT * FROM users WHERE username=?", (user["u"],))
+    if not row or not db.verify_password(body.old_password, row["password_hash"], row["salt"]):
+        raise HTTPException(status_code=400, detail="原密码不正确")
+    pw, salt = db.hash_password(body.new_password)
+    db.execute("UPDATE users SET password_hash=?, salt=? WHERE id=?", (pw, salt, row["id"]))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 驱动元数据
+@router.get("/drivers")
+def drivers():
+    return {"drivers": driver_meta(), "types": TYPE_OPTIONS}
+
+
+# ------------------------------------------------------------------ 设备
+@router.get("/devices")
+def list_devices():
+    rows = [_device_out(r) for r in db.query("SELECT * FROM devices ORDER BY id")]
+    snap = engine.runtime.snapshot()
+    for row in rows:
+        runtime = snap["devices"].get(row["id"], {})
+        row["status"] = runtime.get("status", row.get("status") or "offline")
+        row["runtime_error"] = runtime.get("error", "")
+        row["points"] = runtime.get("points", 0)
+        row["latency"] = snap["stats"].get(row["id"], {}).get("latency", None)
+        row["tag_count"] = len(db.query("SELECT id FROM tags WHERE device_id=?", (row["id"],)))
+    return {"devices": rows}
+
+
+@router.post("/devices")
+def create_device(body: DeviceIn, user: dict = Depends(current_user)):
+    if body.driver not in {d["key"] for d in driver_meta()}:
+        raise HTTPException(status_code=400, detail="驱动类型不存在")
+    device_id = db.execute(
+        "INSERT INTO devices(name, driver, config, poll_interval, enabled, created_at) VALUES(?,?,?,?,?,?)",
+        (body.name.strip(), body.driver, json.dumps(body.config, ensure_ascii=False),
+         body.poll_interval, int(body.enabled), int(time.time())),
+    )
+    _refresh_runtime(device_id)
+    return {"id": device_id}
+
+
+@router.put("/devices/{device_id}")
+def update_device(device_id: int, body: DeviceIn, user: dict = Depends(current_user)):
+    if not db.one("SELECT id FROM devices WHERE id=?", (device_id,)):
+        raise HTTPException(status_code=404, detail="设备不存在")
+    db.execute(
+        "UPDATE devices SET name=?, driver=?, config=?, poll_interval=?, enabled=? WHERE id=?",
+        (body.name.strip(), body.driver, json.dumps(body.config, ensure_ascii=False),
+         body.poll_interval, int(body.enabled), device_id),
+    )
+    _refresh_runtime(device_id)
+    return {"ok": True}
+
+
+@router.delete("/devices/{device_id}")
+def delete_device(device_id: int, user: dict = Depends(current_user)):
+    db.execute("DELETE FROM tags WHERE device_id=?", (device_id,))
+    db.execute("DELETE FROM devices WHERE id=?", (device_id,))
+    engine.runtime.remove_device(device_id)
+    return {"ok": True}
+
+
+@router.post("/devices/{device_id}/test")
+def test_device(device_id: int, user: dict = Depends(current_user)):
+    dev = db.one("SELECT * FROM devices WHERE id=?", (device_id,))
+    if not dev:
+        raise HTTPException(status_code=404, detail="设备不存在")
+    tags = [_tag_out(t) for t in db.query("SELECT * FROM tags WHERE device_id=? ORDER BY sort, id", (device_id,))]
+    driver = None
+    started = time.time()
+    try:
+        driver = create_driver(dev["driver"], json.loads(dev["config"] or "{}"))
+        driver.connect()
+        sample = []
+        if tags:
+            values = driver.read_tags(tags[:8])
+            for tag in tags[:8]:
+                value = values.get(tag["id"], tag.get("_error") or "无返回")
+                sample.append({"name": tag["name"], "address": tag["address"], "value": value})
+        return {
+            "ok": True,
+            "elapsed_ms": int((time.time() - started) * 1000),
+            "message": "连接成功" + ("" if tags else "（该设备还没有点位）"),
+            "sample": sample,
+        }
+    except DriverError as exc:
+        return {"ok": False, "message": str(exc), "sample": []}
+    except Exception as exc:                # noqa: BLE001
+        return {"ok": False, "message": f"{type(exc).__name__}: {exc}", "sample": []}
+    finally:
+        if driver:
+            try:
+                driver.close()
+            except Exception:               # noqa: BLE001
+                pass
+
+
+@router.post("/devices/{device_id}/restart")
+def restart_device(device_id: int, user: dict = Depends(current_user)):
+    db.execute("UPDATE devices SET status='offline', last_error='' WHERE id=?", (device_id,))
+    _refresh_runtime(device_id)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 点位
+@router.get("/tags")
+def list_tags(device_id: int | None = None):
+    if device_id:
+        rows = db.query("SELECT * FROM tags WHERE device_id=? ORDER BY sort, id", (device_id,))
+    else:
+        rows = db.query("SELECT * FROM tags ORDER BY device_id, sort, id")
+    return {"tags": [_tag_out(r) for r in rows]}
+
+
+@router.post("/tags")
+def create_tag(body: TagIn, user: dict = Depends(current_user)):
+    if not body.device_id or not db.one("SELECT id FROM devices WHERE id=?", (body.device_id,)):
+        raise HTTPException(status_code=400, detail="请选择所属设备")
+    payload = body.model_dump()
+    device_id = payload.pop("device_id")
+    cols = ", ".join(["device_id"] + TAG_COLUMNS)
+    marks = ", ".join(["?"] * (len(TAG_COLUMNS) + 1))
+    values = [device_id] + [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
+    tag_id = db.execute(f"INSERT INTO tags({cols}) VALUES({marks})", values)
+    engine.runtime.bump_tags(device_id)
+    return {"id": tag_id}
+
+
+@router.put("/tags/{tag_id}")
+def update_tag(tag_id: int, body: TagIn, user: dict = Depends(current_user)):
+    row = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="点位不存在")
+    payload = body.model_dump()
+    payload.pop("device_id", None)
+    sets = ", ".join(f"{c}=?" for c in TAG_COLUMNS)
+    values = [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
+    db.execute(f"UPDATE tags SET {sets} WHERE id=?", values + [tag_id])
+    engine.runtime.bump_tags(row["device_id"])
+    return {"ok": True}
+
+
+@router.delete("/tags/{tag_id}")
+def delete_tag(tag_id: int, user: dict = Depends(current_user)):
+    row = db.one("SELECT device_id FROM tags WHERE id=?", (tag_id,))
+    db.execute("DELETE FROM tags WHERE id=?", (tag_id,))
+    if row:
+        engine.runtime.bump_tags(row["device_id"])
+    return {"ok": True}
+
+
+@router.post("/tags/batch")
+def batch_tags(body: BatchTagsIn, user: dict = Depends(current_user)):
+    if not db.one("SELECT id FROM devices WHERE id=?", (body.device_id,)):
+        raise HTTPException(status_code=400, detail="设备不存在")
+    created, errors = 0, []
+    sort = db.one("SELECT COALESCE(MAX(sort),0) AS m FROM tags WHERE device_id=?", (body.device_id,))["m"]
+    for line_no, line in enumerate(body.text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.replace("\t", ",").split(",")]
+        if len(parts) < 2:
+            errors.append(f"第 {line_no} 行：至少需要「名称, 地址」")
+            continue
+        name, address = parts[0], parts[1]
+        data_type = parts[2] if len(parts) > 2 and parts[2] else "auto"
+        unit = parts[3] if len(parts) > 3 else ""
+        try:
+            decimals = int(float(parts[4])) if len(parts) > 4 and parts[4] else 2
+        except ValueError:
+            decimals = 2
+        sort += 1
+        db.execute(
+            "INSERT INTO tags(device_id,name,address,data_type,unit,decimals,sort,alarm_enabled)"
+            " VALUES(?,?,?,?,?,?,?,1)",
+            (body.device_id, name, address, data_type, unit, decimals, sort),
+        )
+        created += 1
+    engine.runtime.bump_tags(body.device_id)
+    return {"created": created, "errors": errors}
+
+
+def _val_txt(row: dict | None, value) -> str:
+    """审计里记录人类可读的写入值（BOOL 统一成 1/0）。"""
+    txt = str(value)
+    dt = ((row or {}).get("data_type") or "").lower()
+    if dt == "bool":
+        return "1" if txt.strip().lower() in ("1", "true", "on", "yes", "是", "开") else "0"
+    return txt
+
+
+@router.post("/tags/{tag_id}/write")
+def write_tag(tag_id: int, body: WriteIn, request: Request, user: dict = Depends(current_user)):
+    row = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
+    ip = _client_ip(request)
+    vtxt = _val_txt(row, body.value)
+    if not row:
+        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, value=vtxt,
+                 ok=False, message="点位不存在", ip=ip)
+        raise HTTPException(status_code=404, detail="点位不存在")
+    dev = db.one("SELECT name FROM devices WHERE id=?", (row["device_id"],)) or {}
+    if not row["writable"]:
+        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
+                 device_name=dev.get("name", ""), value=vtxt, ok=False,
+                 message="该点位未开启写入权限", ip=ip)
+        raise HTTPException(status_code=400, detail="该点位未开启写入权限")
+    try:
+        back = engine.write_tag_value(_tag_out(row), body.value)
+    except DriverError as exc:
+        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
+                 device_name=dev.get("name", ""), value=vtxt, ok=False,
+                 message=str(exc), ip=ip)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    msg = "下发成功" if back is None else f"下发成功，回读 {_val_txt(row, back)}"
+    db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
+             device_name=dev.get("name", ""), value=vtxt, ok=True,
+             message=msg, ip=ip)
+    return {"ok": True, "readback": back}
+
+
+# ------------------------------------------------------------------ 大屏与组件
+@router.get("/screen")
+def get_screen(screen_id: int = 1):
+    row = db.one("SELECT * FROM screens WHERE id=?", (screen_id,))
+    if not row:
+        row = {"id": 1, "name": "主屏", "title": "", "subtitle": "", "options": "{}"}
+    out = dict(row)
+    try:
+        out["options"] = json.loads(row.get("options") or "{}")
+    except json.JSONDecodeError:
+        out["options"] = {}
+    out["widgets"] = [_widget_out(w) for w in
+                      db.query("SELECT * FROM widgets WHERE screen_id=? ORDER BY sort, id", (screen_id,))]
+    return out
+
+
+@router.put("/screen/{screen_id}")
+def update_screen(screen_id: int, body: ScreenIn, user: dict = Depends(current_user)):
+    db.execute(
+        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)"
+        " ON CONFLICT(id) DO UPDATE SET name=excluded.name, title=excluded.title,"
+        " subtitle=excluded.subtitle, options=excluded.options, sort=excluded.sort",
+        (screen_id, body.name, body.title, body.subtitle, json.dumps(body.options, ensure_ascii=False),
+         body.sort),
+    )
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 多屏管理
+@router.get("/screens")
+def list_screens():
+    rows = db.query("SELECT * FROM screens ORDER BY sort, id")
+    counts = {r["screen_id"]: r["c"] for r in
+              db.query("SELECT screen_id, COUNT(*) AS c FROM widgets GROUP BY screen_id")}
+    out = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["options"] = json.loads(row.get("options") or "{}")
+        except json.JSONDecodeError:
+            item["options"] = {}
+        item["widget_count"] = counts.get(row["id"], 0)
+        item["sort"] = int(row.get("sort") or 0)
+        out.append(item)
+    return {"screens": out}
+
+
+@router.post("/screens")
+def create_screen(body: ScreenIn, user: dict = Depends(current_user)):
+    max_id = (db.one("SELECT COALESCE(MAX(id),0) AS m FROM screens") or {}).get("m", 0)
+    max_sort = (db.one("SELECT COALESCE(MAX(sort),0) AS m FROM screens") or {}).get("m", 0)
+    sid = int(max_id) + 1
+    db.execute(
+        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)",
+        (sid, body.name or f"第 {sid} 屏", body.title, body.subtitle,
+         json.dumps(body.options or {"cols": 12, "rows": 8}, ensure_ascii=False), int(max_sort) + 1),
+    )
+    return {"id": sid}
+
+
+@router.delete("/screens/{screen_id}")
+def delete_screen(screen_id: int, user: dict = Depends(current_user)):
+    total = (db.one("SELECT COUNT(*) AS c FROM screens") or {}).get("c", 0)
+    if int(total) <= 1:
+        raise HTTPException(status_code=400, detail="至少要保留一个屏幕")
+    db.execute("DELETE FROM widgets WHERE screen_id=?", (screen_id,))
+    db.execute("DELETE FROM screens WHERE id=?", (screen_id,))
+    return {"ok": True}
+
+
+@router.post("/screens/{screen_id}/duplicate")
+def duplicate_screen(screen_id: int, user: dict = Depends(current_user)):
+    src = db.one("SELECT * FROM screens WHERE id=?", (screen_id,))
+    if not src:
+        raise HTTPException(status_code=404, detail="屏幕不存在")
+    max_id = (db.one("SELECT COALESCE(MAX(id),0) AS m FROM screens") or {}).get("m", 0)
+    max_sort = (db.one("SELECT COALESCE(MAX(sort),0) AS m FROM screens") or {}).get("m", 0)
+    sid = int(max_id) + 1
+    db.execute(
+        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)",
+        (sid, f"{src['name']} 副本", src["title"], src["subtitle"], src.get("options") or "{}",
+         int(max_sort) + 1),
+    )
+    for w in db.query("SELECT * FROM widgets WHERE screen_id=? ORDER BY sort, id", (screen_id,)):
+        db.execute(
+            "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
+            "px_x,px_y,px_w,px_h,z,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, w["type"], w["title"], w["subtitle"], w["tags"], w["options"], w["x"], w["y"],
+             w["w"], w["h"], w.get("px_x") or 0, w.get("px_y") or 0, w.get("px_w") or 0,
+             w.get("px_h") or 0, w.get("z") or 0, w.get("sort") or 0),
+        )
+    return {"id": sid}
+
+
+@router.post("/widgets")
+def create_widget(body: WidgetIn, user: dict = Depends(current_user)):
+    px = (body.px_x, body.px_y, body.px_w, body.px_h)
+    if px[2] is None or px[3] is None or int(px[2]) <= 0 or int(px[3]) <= 0:
+        px = db.px_from_grid(body.x, body.y, max(1, body.w), max(1, body.h))
+    wid = db.execute(
+        "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
+        "px_x,px_y,px_w,px_h,z,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (body.screen_id, body.type, body.title, body.subtitle, json.dumps(body.tags),
+         json.dumps(body.options, ensure_ascii=False), body.x, body.y, body.w, body.h,
+         int(px[0] or 0), int(px[1] or 0), int(px[2]), int(px[3]), body.z, body.sort),
+    )
+    return {"id": wid}
+
+
+@router.put("/widgets/{widget_id}")
+def update_widget(widget_id: int, body: WidgetIn, user: dict = Depends(current_user)):
+    row = db.one("SELECT * FROM widgets WHERE id=?", (widget_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="组件不存在")
+    px_x = int(body.px_x if body.px_x is not None else (row.get("px_x") or 0))
+    px_y = int(body.px_y if body.px_y is not None else (row.get("px_y") or 0))
+    px_w = int(body.px_w if body.px_w is not None else (row.get("px_w") or 240))
+    px_h = int(body.px_h if body.px_h is not None else (row.get("px_h") or 130))
+    db.execute(
+        "UPDATE widgets SET screen_id=?, type=?, title=?, subtitle=?, tags=?, options=?,"
+        " x=?, y=?, w=?, h=?, px_x=?, px_y=?, px_w=?, px_h=?, z=?, sort=? WHERE id=?",
+        (body.screen_id, body.type, body.title, body.subtitle, json.dumps(body.tags),
+         json.dumps(body.options, ensure_ascii=False), body.x, body.y, body.w, body.h,
+         px_x, px_y, px_w, px_h, body.z, body.sort, widget_id),
+    )
+    return {"ok": True}
+
+
+@router.delete("/widgets/{widget_id}")
+def delete_widget(widget_id: int, user: dict = Depends(current_user)):
+    db.execute("DELETE FROM widgets WHERE id=?", (widget_id,))
+    return {"ok": True}
+
+
+@router.post("/widgets/layout")
+def save_layout(body: LayoutIn, user: dict = Depends(current_user)):
+    for item in body.items:
+        if "id" not in item:
+            continue
+        row = db.one("SELECT * FROM widgets WHERE id=?", (int(item["id"]),))
+        if not row:
+            continue
+        px_x = int(item.get("px_x", row.get("px_x") or 0))
+        px_y = int(item.get("px_y", row.get("px_y") or 0))
+        px_w = max(60, int(item.get("px_w", row.get("px_w") or 240)))
+        px_h = max(48, int(item.get("px_h", row.get("px_h") or 130)))
+        z = int(item.get("z", row.get("z") or 0))
+        db.execute(
+            "UPDATE widgets SET px_x=?, px_y=?, px_w=?, px_h=?, z=?, screen_id=?, sort=? WHERE id=?",
+            (px_x, px_y, px_w, px_h, z, int(item.get("screen_id", row["screen_id"])),
+             int(item.get("sort", row.get("sort") or 0)), int(item["id"])),
+        )
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 运行数据
+@router.get("/monitor/bootstrap")
+def bootstrap(screen_id: int = 1):
+    devices = [_device_out(r) for r in db.query("SELECT * FROM devices ORDER BY id")]
+    tags = [_tag_out(r) for r in db.query("SELECT * FROM tags ORDER BY device_id, sort, id")]
+    screen = get_screen(screen_id)
+    settings = {r["key"]: r["value"] for r in db.query("SELECT * FROM settings")}
+    snap = engine.runtime.snapshot()
+    return {
+        "screen": screen,
+        "screens": list_screens()["screens"],
+        "devices": devices,
+        "tags": tags,
+        "settings": settings,
+        "values": snap["values"],
+        "device_state": snap["devices"],
+        "alarms": list(snap["alarms"].values()),
+    }
+
+
+@router.get("/monitor/realtime")
+def realtime():
+    return engine.runtime.snapshot()
+
+
+@router.get("/history")
+def history(tag_id: int, hours: float = 1, points: int = 600):
+    end = int(time.time())
+    start = end - int(hours * 3600)
+    rows = db.query(
+        "SELECT ts, value FROM history WHERE tag_id=? AND ts>=? AND ts<=? ORDER BY ts",
+        (tag_id, start, end),
+    )
+    if len(rows) > points:
+        step = len(rows) / points
+        rows = [rows[int(i * step)] for i in range(points)]
+    values = [r["value"] for r in rows if r["value"] is not None]
+    return {
+        "points": [[r["ts"] * 1000, r["value"]] for r in rows],
+        "stats": {
+            "min": min(values) if values else None,
+            "max": max(values) if values else None,
+            "avg": round(sum(values) / len(values), 3) if values else None,
+            "count": len(rows),
+        },
+    }
+
+
+@router.get("/alarms")
+def alarms(active_only: bool = True, limit: int = 200):
+    if active_only:
+        rows = db.query(
+            "SELECT a.*, t.name AS tag_name, t.unit AS unit, d.name AS device_name"
+            " FROM alarms a LEFT JOIN tags t ON t.id=a.tag_id LEFT JOIN devices d ON d.id=a.device_id"
+            " WHERE a.cleared_at IS NULL ORDER BY a.ts DESC LIMIT ?", (limit,))
+    else:
+        rows = db.query(
+            "SELECT a.*, t.name AS tag_name, t.unit AS unit, d.name AS device_name"
+            " FROM alarms a LEFT JOIN tags t ON t.id=a.tag_id LEFT JOIN devices d ON d.id=a.device_id"
+            " ORDER BY a.ts DESC LIMIT ?", (limit,))
+    return {"alarms": rows}
+
+
+@router.post("/alarms/{alarm_id}/ack")
+def ack_alarm(alarm_id: int, user: dict = Depends(current_user)):
+    db.execute("UPDATE alarms SET ack=1 WHERE id=?", (alarm_id,))
+    return {"ok": True}
+
+
+@router.post("/alarms/ack-all")
+def ack_all(user: dict = Depends(current_user)):
+    db.execute("UPDATE alarms SET ack=1 WHERE cleared_at IS NULL")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 操作审计
+def _oplog_filter(kind: str, username: str, q: str, start: int, end: int, ok: str):
+    where, args = ["1=1"], []
+    if kind:
+        where.append("kind=?")
+        args.append(kind)
+    if username:
+        where.append("username=?")
+        args.append(username)
+    if q:
+        where.append("(tag_name LIKE ? OR device_name LIKE ? OR message LIKE ? OR value LIKE ?)")
+        args.extend([f"%{q}%"] * 4)
+    if start:
+        where.append("ts>=?")
+        args.append(int(start))
+    if end:
+        where.append("ts<=?")
+        args.append(int(end))
+    if ok in ("1", "0"):
+        where.append("ok=?")
+        args.append(int(ok))
+    return " AND ".join(where), args
+
+
+@router.get("/oplogs")
+def list_oplogs(limit: int = 50, offset: int = 0, kind: str = "", username: str = "",
+                q: str = "", start: int = 0, end: int = 0, ok: str = "",
+                user: dict = Depends(current_user)):
+    cond, args = _oplog_filter(kind, username, q, start, end, ok)
+    total = int((db.one(f"SELECT COUNT(*) AS c FROM oplogs WHERE {cond}", args) or {}).get("c", 0))
+    rows = db.query(
+        f"SELECT * FROM oplogs WHERE {cond} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+        args + [max(1, min(int(limit), 500)), max(0, int(offset))],
+    )
+    users = [r["username"] for r in
+             db.query("SELECT DISTINCT username FROM oplogs WHERE username<>'' ORDER BY username")]
+    stats = db.one("""SELECT COUNT(*) AS total_all,
+        SUM(CASE WHEN kind='write' THEN 1 ELSE 0 END) AS writes,
+        SUM(CASE WHEN kind='write' AND ok=1 THEN 1 ELSE 0 END) AS write_ok,
+        SUM(CASE WHEN kind='write' AND ok=0 THEN 1 ELSE 0 END) AS write_fail,
+        SUM(CASE WHEN kind='login' THEN 1 ELSE 0 END) AS logins,
+        SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS fails
+        FROM oplogs""") or {}
+    stats = {k: int(v or 0) for k, v in stats.items()}
+    return {"total": total, "rows": rows, "users": users, "stats": stats}
+
+
+@router.get("/oplogs/export.csv")
+def export_oplogs(kind: str = "", username: str = "", q: str = "", start: int = 0,
+                  end: int = 0, ok: str = "", user: dict = Depends(current_user)):
+    cond, args = _oplog_filter(kind, username, q, start, end, ok)
+    rows = db.query(f"SELECT * FROM oplogs WHERE {cond} ORDER BY ts DESC, id DESC LIMIT 20000", args)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["时间", "类型", "用户", "点位", "设备", "写入值", "结果", "说明", "来源IP"])
+    kind_cn = {"write": "写值", "login": "登录"}
+    for r in rows:
+        writer.writerow([
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"] or 0)),
+            kind_cn.get(r["kind"], r["kind"] or ""), r["username"] or "", r["tag_name"] or "",
+            r["device_name"] or "", r["value"] or "", "成功" if r["ok"] else "失败",
+            r["message"] or "", r["ip"] or "",
+        ])
+    data = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    fname = f"oplogs-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    return Response(content=data, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+# ------------------------------------------------------------------ 系统
+@router.get("/settings")
+def get_settings():
+    return {r["key"]: r["value"] for r in db.query("SELECT * FROM settings")}
+
+
+@router.put("/settings")
+def put_settings(body: SettingsIn, user: dict = Depends(current_user)):
+    for key, value in body.values.items():
+        db.set_setting(key, str(value))
+    return {"ok": True}
+
+
+@router.get("/system/info")
+def system_info():
+    snap = engine.runtime.snapshot()
+    online = sum(1 for d in snap["devices"].values() if d.get("status") == "online")
+    return {
+        "version": APP_VERSION,
+        "uptime": int(time.time() - START_TS),
+        "python": platform.python_version(),
+        "os": f"{platform.system()} {platform.release()}",
+        "arch": platform.machine(),
+        "drivers": [d["name"] for d in driver_meta()],
+        "devices": len(snap["devices"]),
+        "devices_online": online,
+        "tags": len(db.query("SELECT id FROM tags")),
+        "alarms": len(snap["alarms"]),
+        "history_rows": db.one("SELECT COUNT(*) AS c FROM history")["c"],
+    }
+
+
+@router.get("/backup")
+def backup(user: dict = Depends(current_user)):
+    return {
+        "version": 1,
+        "created_at": int(time.time()),
+        "devices": [_device_out(r) for r in db.query("SELECT * FROM devices ORDER BY id")],
+        "tags": [_tag_out(r) for r in db.query("SELECT * FROM tags ORDER BY device_id, sort, id")],
+        "widgets": [_widget_out(r) for r in db.query("SELECT * FROM widgets ORDER BY id")],
+        "screen": get_screen(1),
+        "settings": {r["key"]: r["value"] for r in db.query("SELECT * FROM settings")},
+    }
+
+
+@router.post("/restore")
+def restore(body: dict, user: dict = Depends(current_user)):
+    """整包恢复配置（不含历史与报警记录）。"""
+    if not body.get("devices"):
+        raise HTTPException(status_code=400, detail="配置文件格式不正确")
+    db.execute("DELETE FROM widgets")
+    db.execute("DELETE FROM tags")
+    db.execute("DELETE FROM devices")
+    engine.runtime.stop()
+    id_map: dict[int, int] = {}
+    for dev in body.get("devices", []):
+        new_id = db.execute(
+            "INSERT INTO devices(name,driver,config,poll_interval,enabled,created_at) VALUES(?,?,?,?,?,?)",
+            (dev.get("name"), dev.get("driver"), json.dumps(dev.get("config") or {}, ensure_ascii=False),
+             dev.get("poll_interval", 1.0), int(dev.get("enabled", True)), int(time.time())),
+        )
+        id_map[dev.get("id")] = new_id
+    tag_map: dict[int, int] = {}
+    for tag in body.get("tags", []):
+        new_dev = id_map.get(tag.get("device_id"))
+        if not new_dev:
+            continue
+        new_id = db.execute(
+            f"INSERT INTO tags(device_id,{','.join(TAG_COLUMNS)}) VALUES({','.join(['?'] * (len(TAG_COLUMNS) + 1))})",
+            [new_dev] + [tag.get(c) for c in TAG_COLUMNS],
+        )
+        tag_map[tag.get("id")] = new_id
+    for widget in body.get("widgets", []):
+        db.execute(
+            "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,sort)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (widget.get("screen_id", 1), widget.get("type"), widget.get("title", ""),
+             widget.get("subtitle", ""), json.dumps([tag_map.get(t, t) for t in widget.get("tags") or []]),
+             json.dumps(widget.get("options") or {}, ensure_ascii=False), widget.get("x", 0),
+             widget.get("y", 0), widget.get("w", 3), widget.get("h", 2), widget.get("sort", 0)),
+        )
+    engine.runtime.started = False
+    engine.runtime.start()
+    return {"ok": True}
