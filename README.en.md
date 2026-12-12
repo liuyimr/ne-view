@@ -1,6 +1,6 @@
 # NE-View · Industrial Dashboard
 
-<p align="center"><img src="web/img/logo.png" alt="NEWE" width="300"></p>
+<p align="center"><img src="docs/images/logo-banner.png" alt="NEWE" width="380"></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="license">
