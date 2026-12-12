@@ -10,7 +10,7 @@
 <body>
 <div id="app" v-cloak>
   <header class="tb">
-    <div class="brand"><span class="lg" v-if="!logoOk">NE</span><img v-else class="lg-img" src="/img/logo.png" alt="NEWE" @error="logoOk = false">可视化编辑器<span>1920 × 1080</span></div>
+    <div class="brand"><span class="brand-plate"><b v-if="!logoOk">NE</b><img v-else src="/img/logo.png" alt="NEWE" @error="logoOk = false"></span>可视化编辑器<span>1920 × 1080</span></div>
 
     <div class="screens">
       <button v-for="s in screens" :key="s.id" :class="{ on: s.id === screenId }"

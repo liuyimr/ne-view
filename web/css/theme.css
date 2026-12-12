@@ -89,15 +89,28 @@ html, body {
   position: relative; overflow: hidden;
 }
 /* 自定义 LOGO：web/img/logo.png 存在时优先显示，缺失时回落到 NE 文字块 */
-.hd-logo {
-  height: 44px; width: auto; display: block;
-  filter: drop-shadow(0 0 1px rgba(255, 255, 255, .5)) drop-shadow(0 0 12px rgba(56, 189, 248, .3));
-}
 .hd-left { min-width: 220px; }
-.logo img {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  object-fit: contain; padding: 3px; background: #04121f;
+
+/* ---------- 品牌标牌：深色背景上给 LOGO 一块浅色托底，保证对比 ---------- */
+.brand-plate {
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfdff 0%, #dde8f9 100%);
+  box-shadow:
+    0 6px 20px rgba(2, 8, 20, .5),
+    0 0 0 1px rgba(160, 200, 255, .32),
+    0 0 26px rgba(56, 189, 248, .16),
+    inset 0 1px 0 rgba(255, 255, 255, .9);
+  flex: none;
 }
+.brand-plate img { display: block; width: auto; object-fit: contain; }
+.brand-plate b {
+  font-family: var(--num-font); font-weight: 700;
+  color: #12326b; letter-spacing: .5px; line-height: 1;
+}
+.hd-plate { height: 54px; padding: 0 12px; border-radius: 13px; }
+.hd-plate img { height: 33px; }
+.hd-plate b { font-size: 18px; }
 .hd-title {
   font-size: 34px; font-weight: 700; letter-spacing: 3px;
   background: linear-gradient(180deg, #ffffff 10%, #8fe8ff 65%, #38bdf8 100%);

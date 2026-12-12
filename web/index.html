@@ -169,8 +169,10 @@
 
     <header class="hd">
       <div class="hd-left">
-        <div class="logo" v-if="!logoOk">NE</div>
-        <img v-if="logoOk" class="hd-logo" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        <span class="brand-plate hd-plate">
+          <b v-if="!logoOk">NE</b>
+          <img v-else src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        </span>
         <div class="hd-tag">
           <span class="dot" :class="{ off: onlineCount === 0 }"></span>
           {{ onlineCount }} / {{ devices.length }} 台设备在线

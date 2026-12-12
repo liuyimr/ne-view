@@ -16,8 +16,7 @@
   <div v-if="!token" class="login-wrap">
     <div class="login-box">
       <div class="brand">
-        <div v-if="!logoOk" class="logo">NE</div>
-        <img v-else class="brand-logo" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        <span class="brand-plate"><b v-if="!logoOk">NE</b><img v-else src="/img/logo.png" alt="NEWE" @error="logoOk = false"></span>
         <div><b>NE 数据大屏</b><small>ADMIN CONSOLE</small></div>
       </div>
       <h2>登录配置后台</h2>
@@ -40,8 +39,7 @@
   <div v-else class="app">
     <aside class="side">
       <div class="brand">
-        <div v-if="!logoOk" class="logo">NE</div>
-        <img v-else class="brand-logo" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
+        <span class="brand-plate"><b v-if="!logoOk">NE</b><img v-else src="/img/logo.png" alt="NEWE" @error="logoOk = false"></span>
         <div><b>NE 数据大屏</b><small>ADMIN CONSOLE</small></div>
       </div>
       <nav class="nav">
@@ -481,9 +479,9 @@
         <!-- ============ 关于 ============ -->
         <div v-if="view === 'about'">
           <div class="card about-hero">
-            <div class="about-logo">
-              <img v-if="logoOk" src="/img/logo.png" alt="NEWE" @error="logoOk = false">
-              <span v-else>NE</span>
+            <div class="brand-plate about-plate">
+              <b v-if="!logoOk">NE</b>
+              <img v-else src="/img/logo.png" alt="NEWE" @error="logoOk = false">
             </div>
             <div class="about-head">
               <h2>NE-View 数据大屏</h2>
