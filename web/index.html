@@ -285,7 +285,7 @@
                 <div class="nm">{{ d.name }}</div>
                 <div class="st">
                   <span class="dot" :class="{ off: devState[d.id]?.status !== 'online' }"></span>
-                  {{ devState[d.id]?.latency ? devState[d.id].latency + ' ms' : (devState[d.id]?.status === 'online' ? '在线' : '离线') }}
+                  {{ devStatusText(d) }}
                   · {{ devState[d.id]?.points || 0 }} 点
                 </div>
               </div>

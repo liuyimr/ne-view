@@ -35,6 +35,21 @@ class SiemensS7Driver(BaseDriver):
     name = "西门子 S7"
     desc = "S7-1200/1500/300/400/200 SMART 以太网通讯（S7 协议，端口 102）"
     address_hint = "DB1.DBD0（REAL）｜DB1.DBW2（INT）｜DB1.DBX4.0（BOOL）｜MW10｜Q0.0"
+    addr_help = [
+        {"value": "DB1.DBD0", "label": "DB 块双字（REAL/DINT）", "note": "最常用；DBD 表示 32 位，从第 0 字节开始"},
+        {"value": "DB1.DBW2", "label": "DB 块字（INT/WORD）", "note": "16 位，占 2 字节，地址要按 2 递增"},
+        {"value": "DB1.DBX4.0", "label": "DB 块位（BOOL）", "note": "字节.位，位号 0~7"},
+        {"value": "MW10", "label": "M 区字", "note": "内部中间寄存器，MW 也可写 MD/MB、M10.0"},
+        {"value": "IW64", "label": "输入区字", "note": "模拟量输入常用 IW，也可写 I0.0 / IB0"},
+        {"value": "Q0.0", "label": "输出区位", "note": "Q 区可写，用于启停反馈类调试"},
+    ]
+    addr_tips = [
+        "S7-1200/1500 必须在 TIA 里勾选「允许来自远程伙伴的 PUT/GET 通信访问」，否则连上也读不到数据。",
+        "数据块要取消「优化的块访问」（右键 DB → 属性），否则没有固定偏移，DB1.DBD0 这种地址无效。",
+        "S7-200 SMART 需要在系统块里启用 GET/PUT，机架 0、槽 1。",
+        "REAL 用 DBD 且数据类型选 float32；INT 用 DBW 且选 int16，地址错开 2 字节，不要重叠。",
+        "连不上先看 IP 能否 ping 通、102 端口是否被防火墙拦、机架槽号是否填对。",
+    ]
     fields = [
         {"key": "host", "label": "PLC IP 地址", "type": "text", "default": "192.168.0.1", "required": True},
         {"key": "rack", "label": "机架号 Rack", "type": "number", "default": 0,

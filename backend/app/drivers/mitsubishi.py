@@ -43,6 +43,21 @@ class MitsubishiMcDriver(BaseDriver):
     name = "三菱 MC 协议"
     desc = "FX5U / Q / L / iQ-R 以太网通讯（MC 协议，端口 6000）"
     address_hint = "D100（字）｜M100（位）｜X0 / Y0（十六进制位）｜W1A"
+    addr_help = [
+        {"value": "D100", "label": "数据寄存器（字）", "note": "最常用，INT/UINT/REAL 都放这里"},
+        {"value": "D200", "label": "数据寄存器（浮点起始）", "note": "REAL 占 D200、D201 两个寄存器"},
+        {"value": "M100", "label": "内部继电器（位）", "note": "BOOL 用它，填 0/1"},
+        {"value": "X0", "label": "输入（位，十六进制）", "note": "X0~X7 之后是 X8…XF，再进位 X10"},
+        {"value": "Y0", "label": "输出（位，十六进制）", "note": "可写，X/Y/B/W 编号都是十六进制"},
+        {"value": "W1A", "label": "链接寄存器（字）", "note": "十六进制编号，W1A 不是 W10"},
+    ]
+    addr_tips = [
+        "X / Y / B / W 是十六进制编号，D / M / R / ZR 是十进制编号，抄错进制会读到别的软元件。",
+        "FX5U 要在 GX Works3 里开启「SLMP / MC 协议」并设定端口（默认 6000），Q 系列用内置以太网参数。",
+        "帧格式和 PLC 侧要一致：Q/L/FX5U 一般用 3E 帧，iQ-R 用 4E 帧。",
+        "REAL 占两个 D 寄存器，起始地址写偶数（D200），字序不对时在点位上切换「字序」。",
+        "读不到先确认 PLC 的 IP、子网是否同网段，以及是否被防火墙拦截 6000 端口。",
+    ]
     fields = [
         {"key": "host", "label": "PLC IP 地址", "type": "text", "default": "192.168.0.10", "required": True},
         {"key": "port", "label": "端口", "type": "number", "default": 6000},

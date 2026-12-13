@@ -60,7 +60,9 @@ class Runtime:
                 return
             self.devices[device_id] = {
                 "id": device_id,
-                "status": "offline",
+                # 刚加完还没连上时是「连接中」，停用的设备是「已停用」，
+                # 只有线程真正退出才是「离线」，避免和通讯失败混在一起
+                "status": "connecting" if dev["enabled"] else "disabled",
                 "error": "",
                 "last_ok": 0,
                 "points": 0,
@@ -258,6 +260,9 @@ class DeviceWorker(threading.Thread):
 
     def _set_status(self, status: str, error: str = "") -> None:
         with self.rt.lock:
+            # 设备已被删除时线程可能还在收尾，不能把它重新塞回运行态
+            if self.device["id"] not in self.rt.devices:
+                return
             info = self.rt.devices.setdefault(self.device["id"], {"id": self.device["id"]})
             changed = info.get("status") != status
             info["status"] = status

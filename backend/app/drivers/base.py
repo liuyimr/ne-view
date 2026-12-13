@@ -98,7 +98,10 @@ class BaseDriver:
     name: str = ""
     desc: str = ""
     fields: list[dict] = []          # 连接参数表单描述，供后台自动生成
-    address_hint: str = ""
+    address_hint: str = ""           # 一行提示，显示在输入框下方
+    # 地址帮助：后台「?」弹窗按顺序渲染，value 可点击直接填入
+    addr_help: list[dict] = []       # [{"value": "40001", "label": "保持寄存器", "note": "可读写，最常用"}]
+    addr_tips: list[str] = []        # 现场常见坑，逐条列出
 
     def __init__(self, config: dict | None):
         self.cfg = config or {}

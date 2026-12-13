@@ -72,6 +72,17 @@
       }
     },
     methods: {
+      devStatusText(d) {
+        const st = (this.devState[d.id] || {}).status;
+        if (st === 'online') {
+          const lat = this.devState[d.id].latency;
+          return lat ? lat + ' ms' : '在线';
+        }
+        if (st === 'error') return '通讯异常';
+        if (st === 'connecting') return '连接中';
+        if (st === 'disabled') return '已停用';
+        return '离线';
+      },
       pos(w) {
         return {
           left: (w.px_x || 0) + 'px',

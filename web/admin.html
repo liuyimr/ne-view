@@ -85,7 +85,7 @@
             <div v-for="d in devices" :key="d.id" class="dev-card">
               <div class="t">
                 <span>{{ d.name }}</span>
-                <span class="badge" :class="statusClass(d)">{{ statusText(d) }}</span>
+                <span class="badge" :class="statusClass(d)" :title="statusTip(d)">{{ statusText(d) }}</span>
               </div>
               <div class="meta">
                 <span>{{ driverName(d.driver) }}</span>
@@ -143,7 +143,7 @@
                   <td class="mono muted">{{ addressOf(d) }}</td>
                   <td class="num muted">{{ d.poll_interval }} s</td>
                   <td class="num">{{ d.tag_count }}</td>
-                  <td><span class="badge" :class="statusClass(d)">{{ statusText(d) }}</span></td>
+                  <td><span class="badge" :class="statusClass(d)" :title="statusTip(d)">{{ statusText(d) }}</span></td>
                   <td class="right">
                     <button class="btn sm" @click="testDevice(d)">测试</button>
                     <button class="btn sm" @click="openDevice(d)">编辑</button>
@@ -162,7 +162,9 @@
                 <tr v-for="d in drivers" :key="d.key">
                   <td><span class="badge info">{{ d.name }}</span></td>
                   <td class="muted">{{ d.desc }}</td>
-                  <td class="mono muted" style="font-size:12px">{{ d.address_hint }}</td>
+                  <td class="mono muted" style="font-size:12px">{{ d.address_hint }}
+                  <a class="lnk" @click="openAddrHelp(d.key)">看示例</a>
+                </td>
                 </tr>
               </tbody>
             </table>
@@ -635,16 +637,27 @@
       <div class="grid2">
         <div class="field"><label>点位名称</label><input v-model="tagForm.name" placeholder="例如：电机温度"></div>
         <div class="field">
-          <label>地址</label>
-          <input v-model="tagForm.address" :placeholder="tagDriver.address_hint || '地址'">
-          <div class="tip">{{ tagDriver.address_hint }}</div>
-        </div>
-        <div class="field">
           <label>数据类型</label>
           <select v-model="tagForm.data_type">
             <option v-for="t in typeOptions" :key="t.value" :value="t.value">{{ t.label }}</option>
           </select>
         </div>
+      </div>
+      <div class="field">
+        <label class="lblrow">地址
+          <button class="qbtn" type="button" @click="openAddrHelp" title="地址怎么写？点这里看示例">?</button>
+          <span class="lbl-note">按 {{ tagDriver.name || '当前驱动' }} 的写法</span>
+        </label>
+        <input v-model="tagForm.address" :placeholder="((tagDriver.addr_help || [])[0] || {}).value || '地址'" class="mono">
+        <div class="addr-quick" v-if="tagDriver.addr_help && tagDriver.addr_help.length">
+          <span class="aq-t">试试</span>
+          <button class="aq" type="button" v-for="h in tagDriver.addr_help.slice(0, 4)" :key="h.value"
+                  @click="tagForm.address = h.value" :title="h.note">{{ h.value }}</button>
+          <button class="aq more" type="button" @click="openAddrHelp">更多写法 →</button>
+        </div>
+        <div class="tip">{{ tagDriver.address_hint }}</div>
+      </div>
+      <div class="grid2">
         <div class="field">
           <label>字节序 / 字序</label>
           <select v-model="tagForm.word_order">
@@ -654,10 +667,13 @@
           </select>
         </div>
         <div class="field"><label>单位</label><input v-model="tagForm.unit" placeholder="℃ / MPa / kW"></div>
+      </div>
+      <div class="grid3">
         <div class="field"><label>小数位</label><input type="number" min="0" max="4" v-model.number="tagForm.decimals"></div>
-        <div class="field"><label>缩放系数</label><input type="number" step="0.001" v-model.number="tagForm.scale"><div class="tip">原始值 × 系数 + 偏移 = 工程值</div></div>
+        <div class="field"><label>缩放系数</label><input type="number" step="0.001" v-model.number="tagForm.scale"></div>
         <div class="field"><label>偏移量</label><input type="number" step="0.001" v-model.number="tagForm.offset"></div>
       </div>
+      <div class="formula">工程值 = 原始值 × 缩放系数 + 偏移量</div>
 
       <div class="card-hd" style="margin-top:6px"><h3>报警阈值</h3><span class="hint">留空表示不启用该级报警</span></div>
       <div class="grid4" style="margin-top:10px">
@@ -674,6 +690,40 @@
       <div class="modal-ft">
         <button class="btn" @click="tagModal = false">取消</button>
         <button class="btn primary" @click="saveTag">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 地址说明 ================= -->
+  <div class="mask" v-if="addrHelpOpen">
+    <div class="modal wide addr-modal">
+      <div class="modal-hd">
+        <h3>地址怎么写 · <span class="badge info">{{ addrHelpMeta.name || '当前驱动' }}</span></h3>
+        <span class="close" @click="addrHelpOpen = false">✕</span>
+      </div>
+      <p class="addr-lead" v-if="addrHelpDriver">
+        {{ addrHelpMeta.name }} 支持的地址写法，复制或照抄到点位地址里即可。
+      </p>
+      <p class="addr-lead" v-else>
+        点左边任意一行，地址会直接填进输入框。当前设备：<b>{{ (devices.find(d => d.id === tagDeviceId) || {}).name || '—' }}</b>
+      </p>
+      <div class="addr-list">
+        <button class="addr-item" type="button" v-for="h in (addrHelpMeta.addr_help || [])" :key="h.value"
+                @click="useAddr(h.value)">
+          <span class="ai-v mono">{{ h.value }}</span>
+          <span class="ai-b">
+            <span class="ai-l">{{ h.label }}</span>
+            <span class="ai-n">{{ h.note }}</span>
+          </span>
+          <span class="ai-go">填入 →</span>
+        </button>
+      </div>
+      <div class="addr-tips" v-if="addrHelpMeta.addr_tips && addrHelpMeta.addr_tips.length">
+        <div class="at-hd">现场常见坑</div>
+        <ul><li v-for="t in addrHelpMeta.addr_tips" :key="t">{{ t }}</li></ul>
+      </div>
+      <div class="modal-ft">
+        <button class="btn" @click="addrHelpOpen = false">知道了</button>
       </div>
     </div>
   </div>

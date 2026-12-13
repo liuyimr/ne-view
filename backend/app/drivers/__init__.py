@@ -38,6 +38,8 @@ def driver_meta() -> list[dict]:
             "desc": cls.desc,
             "fields": cls.fields,
             "address_hint": cls.address_hint,
+            "addr_help": cls.addr_help,
+            "addr_tips": cls.addr_tips,
         }
         for cls in _registry.values()
     ]

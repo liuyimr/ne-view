@@ -41,6 +41,19 @@ class SimulatorDriver(BaseDriver):
     name = "模拟设备"
     desc = "不接硬件也能出数据，用于演示、调试大屏和联调报警逻辑"
     address_hint = "sine(68,14,120) / random(0,100) / bool(0.85) / count(820,0.6) / const(1)"
+    addr_help = [
+        {"value": "sine(68,14,120)", "label": "正弦波动", "note": "中心 68、振幅 14、周期 120 秒，适合温度/压力"},
+        {"value": "random(0,100)", "label": "随机数", "note": "在区间内随机，适合流量、噪声类数据"},
+        {"value": "count(820,0.6)", "label": "累加计数", "note": "从 820 起每秒增加 0.6，适合产量计数"},
+        {"value": "bool(0.85)", "label": "随机布尔", "note": "85% 概率为 1，适合运行状态、报警位"},
+        {"value": "walk(50,20,1)", "label": "随机游走", "note": "从 50 起、步长 20 上下浮动"},
+        {"value": "const(42)", "label": "固定值", "note": "恒定输出，适合设定值"},
+    ]
+    addr_tips = [
+        "模拟设备的地址填表达式就行，不需要真实寄存器，用来在没接 PLC 时把大屏先跑起来。",
+        "把真机接好之后，把设备的驱动改成对应协议、再把点位地址换成真实地址即可，大屏和组件不用动。",
+        "写过值的模拟点位会保持写入值，重启服务后恢复表达式输出。",
+    ]
     fields = []
 
     def __init__(self, config: dict | None):

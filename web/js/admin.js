@@ -85,7 +85,7 @@
         deviceModal: false, editDeviceId: null,
         deviceForm: { name: '', driver: 'modbus_tcp', config: {}, poll_interval: 1, enabled: true },
         tagModal: false, editTagId: null,
-        tagForm: {},
+        tagForm: {}, addrHelpOpen: false, addrHelpDriver: '',
         importOpen: false, importText: '',
         widgetModal: false, editWidgetId: null,
         widgetForm: { title: '', subtitle: '', type: 'kpi', tags: [], options: {}, x1: 1, y1: 1, w: 3, h: 1 },
@@ -128,6 +128,13 @@
       tagDriver() {
         const dev = this.devices.find((d) => d.id === this.tagDeviceId);
         return this.drivers.find((d) => d.key === (dev && dev.driver)) || { address_hint: '' };
+      },
+      addrHelpMeta() {
+        if (this.addrHelpDriver) {
+          const d = this.drivers.find((x) => x.key === this.addrHelpDriver);
+          if (d) return d;
+        }
+        return this.tagDriver;
       },
       uptimeText() {
         const s = Number(this.info.uptime || 0);
@@ -174,20 +181,34 @@
       statusText(d) {
         if (d.status === 'online') return '在线';
         if (d.status === 'error') return '通讯异常';
+        if (d.status === 'connecting') return '连接中';
+        if (d.status === 'disabled') return '已停用';
         return '离线';
       },
       statusClass(d) {
         if (d.status === 'online') return 'on';
         if (d.status === 'error') return 'err';
+        if (d.status === 'connecting') return 'warn';
         return 'off';
+      },
+      statusTip(d) {
+        if (d.status === 'error') return d.runtime_error || '通讯失败，正在自动重试';
+        if (d.status === 'connecting') return '正在建立连接…';
+        if (d.status === 'disabled') return '已关闭「启用采集」，不会连接设备';
+        if (d.status === 'offline') return '采集线程未运行';
+        return '最近通讯正常';
       },
       addressOf(d) {
         const c = d.config || {};
-        if (d.driver === 'modbus_tcp' || d.driver === 'siemens_s7' || d.driver === 'mitsubishi_mc') {
-          return `${c.host || '?'}:${c.port || (d.driver === 'siemens_s7' ? 102 : 502)}`;
+        if (d.driver === 'simulator') return '内置模拟';
+        if (c.endpoint) return String(c.endpoint).replace(/^opc\.tcp:\/\//i, '');
+        if (c.host) {
+          const meta = this.drivers.find((x) => x.key === d.driver) || {};
+          const pf = (meta.fields || []).find((f) => f.key === 'port');
+          return `${c.host}:${c.port || (pf && pf.default) || ''}`;
         }
-        if (d.driver === 'modbus_rtu') return `${c.port || '?'} @${c.baudrate || 9600}`;
-        return '内置模拟';
+        if (c.port) return `${c.port}${c.baudrate ? ' @' + c.baudrate : ''}`;
+        return '—';
       },
       deviceName(id) {
         const d = this.devices.find((x) => x.id === id);
@@ -405,7 +426,16 @@
       openTag(t) {
         this.editTagId = t ? t.id : null;
         this.tagForm = t ? Object.assign(this.emptyTag(), t, { device_id: t.device_id }) : this.emptyTag();
+        this.addrHelpOpen = false;
         this.tagModal = true;
+      },
+      openAddrHelp(driverKey) {
+        this.addrHelpDriver = typeof driverKey === 'string' ? driverKey : '';
+        this.addrHelpOpen = true;
+      },
+      useAddr(v) {
+        this.tagForm.address = v;
+        this.addrHelpOpen = false;
       },
       async saveTag() {
         const f = this.tagForm;

@@ -167,6 +167,20 @@ class OmronFinsDriver(BaseDriver):
     name = "欧姆龙 FINS"
     desc = "CS/CJ/CP/NJ/NX 系列以太网 FINS（默认 FINS/TCP 9600，可选 UDP）"
     address_hint = "D100（DM 字）｜D100.3（DM 位）｜W1.02（工作区位）｜CIO100｜H10"
+    addr_help = [
+        {"value": "D100", "label": "DM 区字", "note": "最常用的数据区，可读可写"},
+        {"value": "D100.3", "label": "DM 区的位", "note": "字地址.位号（0~15）"},
+        {"value": "W1.02", "label": "工作区（WR）字/位", "note": "W1.02 表示 W1 的第 2 位"},
+        {"value": "CIO100", "label": "CIO 区（输入输出继电器）", "note": "也可简写 C100"},
+        {"value": "H10", "label": "保持继电器区", "note": "H 区，可写"},
+        {"value": "A10", "label": "辅助继电器区", "note": "A 区，常用于状态位"},
+    ]
+    addr_tips = [
+        "FINS 走 UDP 9600 或 TCP 9600，先确认 PLC 内置以太网单元的 FINS 节点号（DA1）填对。",
+        "D 区与 E 区（扩展 DM）分开，本驱动目前支持 D / W / H / A / CIO；E 区地址请先映射到 D。",
+        "位地址写法是「字.位」，位号 0~15；不要写 D100.16。",
+        "CX-Programmer 里看到的地址可以直接抄，D100 就是 DM100。",
+    ]
     fields = [
         {"key": "host", "label": "PLC IP 地址", "type": "text", "default": "192.168.250.1", "required": True},
         {"key": "port", "label": "端口", "type": "number", "default": 9600},

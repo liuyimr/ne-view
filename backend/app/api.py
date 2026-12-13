@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import db, engine
 from .config import TOKEN_TTL
-from .drivers import DriverError, TYPE_OPTIONS, create_driver, driver_meta
+from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
 from .security import make_token, verify_token
 
 router = APIRouter(prefix="/api")
@@ -234,7 +234,7 @@ def list_devices():
     snap = engine.runtime.snapshot()
     for row in rows:
         runtime = snap["devices"].get(row["id"], {})
-        row["status"] = runtime.get("status", row.get("status") or "offline")
+        row["status"] = runtime.get("status") or ("disabled" if not row.get("enabled") else "offline")
         row["runtime_error"] = runtime.get("error", "")
         row["points"] = runtime.get("points", 0)
         row["latency"] = snap["stats"].get(row["id"], {}).get("latency", None)
@@ -313,7 +313,7 @@ def test_device(device_id: int, user: dict = Depends(current_user)):
 
 @router.post("/devices/{device_id}/restart")
 def restart_device(device_id: int, user: dict = Depends(current_user)):
-    db.execute("UPDATE devices SET status='offline', last_error='' WHERE id=?", (device_id,))
+    db.execute("UPDATE devices SET status='connecting', last_error='' WHERE id=?", (device_id,))
     _refresh_runtime(device_id)
     return {"ok": True}
 
@@ -423,11 +423,18 @@ def write_tag(tag_id: int, body: WriteIn, request: Request, user: dict = Depends
         raise HTTPException(status_code=400, detail="该点位未开启写入权限")
     try:
         back = engine.write_tag_value(_tag_out(row), body.value)
-    except DriverError as exc:
+    except (DriverError, TagError) as exc:
         db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
                  device_name=dev.get("name", ""), value=vtxt, ok=False,
                  message=str(exc), ip=ip)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:                # noqa: BLE001
+        # 驱动内部异常也要落审计并给出可读提示，不能只返回 500
+        msg = f"{type(exc).__name__}: {exc}"
+        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
+                 device_name=dev.get("name", ""), value=vtxt, ok=False,
+                 message=msg, ip=ip)
+        raise HTTPException(status_code=400, detail=f"写入失败：{msg}") from exc
     msg = "下发成功" if back is None else f"下发成功，回读 {_val_txt(row, back)}"
     db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
              device_name=dev.get("name", ""), value=vtxt, ok=True,

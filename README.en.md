@@ -17,6 +17,7 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 - **Copy and run**: the portable package ships its own Python runtime. Double-click `start.bat` — nothing to install, no internet needed.
 - **Drag and draw**: a real 1920×1080 canvas, drag widgets from the library, resize with 8 handles, snapping guides, undo/redo, multi-screen paging and auto-rotation.
 - **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back).
+- **No address memorising**: when adding a tag, click the `?` next to the address field to see the address formats for that driver (`40001` / `DB1.DBD0` / `D100` / `ns=2;s=...`), pick one and it is filled in — with the usual field pitfalls listed.
 
 ![Dashboard](docs/images/大屏.png)
 

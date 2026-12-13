@@ -38,6 +38,18 @@ class OpcUaDriver(BaseDriver):
     name = "OPC UA"
     desc = "标准 OPC UA（opc.tcp），无需安全策略；西门子 1200/1500、CODESYS、网关设备通用"
     address_hint = "ns=2;s=通道1.设备1.温度 ｜ ns=3;i=1001 ｜ 省略 ns= 时按 ns=2;s= 处理"
+    addr_help = [
+        {"value": "ns=2;s=通道1.设备1.温度", "label": "字符串节点（最常用）", "note": "从 UaExpert 复制 NodeId，原样粘贴"},
+        {"value": "ns=3;i=1001", "label": "数字节点", "note": "i= 后面是节点编号，常见于 PLC 映射区"},
+        {"value": "i=2258", "label": "省略命名空间", "note": "不写 ns= 时按 ns=0 处理标准节点；自定义节点建议写全"},
+        {"value": "ns=2;s=DB1.Temp", "label": "西门子 OPC UA 服务器", "note": "S7-1500 内置服务器常用 DB 名.变量名"},
+    ]
+    addr_tips = [
+        "地址直接从 UaExpert / KEPServer 里右键 Copy NodeId 得到，粘贴进来即可，不要手写命名空间序号。",
+        "本驱动使用安全策略 None（无加密），服务器端需允许匿名或允许无签名连接；要加密后续可扩展。",
+        "变量类型由服务器决定：数组节点请单独建点或先在服务器侧拆开，本驱动只读单个标量。",
+        "连不上先确认 opc.tcp://IP:4840 端口通、服务器允许匿名、以及是否要点「信任证书」。",
+    ]
     fields = [
         {"key": "endpoint", "label": "端点地址", "type": "text",
          "default": "opc.tcp://192.168.0.10:4840", "required": True},
