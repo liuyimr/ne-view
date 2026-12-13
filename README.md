@@ -27,7 +27,7 @@
 
 ### 方式 A：下载便携包（推荐，零依赖）
 
-1. 到 [Releases](../../releases/latest) 下载 `ne-view-v1.2.0-win64.zip`（约 40 MB，已含 Python 运行时）。
+1. 到 [Releases](../../releases/latest) 下载 `ne-view-v1.2.1-win64.zip`（约 40 MB，已含 Python 运行时）。
 2. 解压到任意目录（**整个文件夹一起解压**，路径不要有中文以外的特殊字符问题不大）。
 3. 双击 `start.bat`，浏览器打开 `http://127.0.0.1:8000/`。
 

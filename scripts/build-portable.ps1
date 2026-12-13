@@ -8,7 +8,7 @@
   打包内容：start.bat / install.bat / backend / web / docs / LICENSE 等；排除 data、runtime 之外的开发产物。
 #>
 param(
-    [string]$Version = "1.2.0",
+    [string]$Version = "1.2.1",
     [string]$OutDir = "dist"
 )
 

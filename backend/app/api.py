@@ -20,7 +20,7 @@ from .security import make_token, verify_token
 
 router = APIRouter(prefix="/api")
 START_TS = time.time()
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 TAG_COLUMNS = [
     "name", "address", "data_type", "word_order", "scale", "offset", "decimals", "unit",

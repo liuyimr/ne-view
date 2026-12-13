@@ -174,7 +174,7 @@
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       },
       copyVersion() {
-        const text = `NE-View v${this.info.version || '1.2.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
+        const text = `NE-View v${this.info.version || '1.2.1'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
         const done = () => this.toast('版本信息已复制，反馈问题时请附上', 'ok');
         if (navigator.clipboard && window.isSecureContext) {
           navigator.clipboard.writeText(text).then(done).catch(() => this.toast(text));
