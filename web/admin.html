@@ -655,6 +655,8 @@
                   @click="tagForm.address = h.value" :title="h.note">{{ h.value }}</button>
           <button class="aq more" type="button" @click="openAddrHelp">更多写法 →</button>
         </div>
+        <div class="tip warn" v-if="addrWarn">⚠ {{ addrWarn }}</div>
+        <div class="tip alias" v-if="addrAlias">{{ addrAlias }}</div>
         <div class="tip">{{ tagDriver.address_hint }}</div>
       </div>
       <div class="grid2">
@@ -705,7 +707,7 @@
         {{ addrHelpMeta.name }} 支持的地址写法，复制或照抄到点位地址里即可。
       </p>
       <p class="addr-lead" v-else>
-        点左边任意一行，地址会直接填进输入框。当前设备：<b>{{ (devices.find(d => d.id === tagDeviceId) || {}).name || '—' }}</b>
+        点任意一张卡片，地址会直接填进输入框。当前设备：<b>{{ (devices.find(d => d.id === tagDeviceId) || {}).name || '—' }}</b>
       </p>
       <div class="addr-list">
         <button class="addr-item" type="button" v-for="h in (addrHelpMeta.addr_help || [])" :key="h.value"

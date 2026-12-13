@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from app.drivers import create_driver
-from app.drivers.addr import parse_mitsubishi, parse_modbus, parse_siemens
+from app.drivers.addr import normalize_siemens, parse_mitsubishi, parse_modbus, parse_siemens
 
 
 def check_addr() -> None:
@@ -38,6 +38,21 @@ def check_addr() -> None:
     assert parse_siemens("MW10")["area"] == "MK"
     assert parse_siemens("Q0.0")["area"] == "PA"
     assert parse_siemens("I0.1")["area"] == "PE"
+    # S7-200 SMART 的 V 区（协议里就是 DB1）
+    assert parse_siemens("VB100") == {"area": "DB", "db": 1, "start": 100, "bit": None, "width_hint": 8}
+    assert parse_siemens("VW100")["width_hint"] == 16
+    assert parse_siemens("VD100")["width_hint"] == 32
+    assert parse_siemens("V100")["width_hint"] == 8
+    assert parse_siemens("V40.3")["bit"] == 3 and parse_siemens("V40.3")["area"] == "DB"
+    assert normalize_siemens("vw100") == "DB1.DBW100"
+    assert normalize_siemens("v40.3") == "DB1.DBX40.3"
+    assert normalize_siemens("MW10") == "MW10"
+    try:
+        parse_siemens("VW100.3")
+    except Exception:
+        pass
+    else:
+        raise AssertionError("VW 带位号应当报错")
     dev, num, is_bit = parse_mitsubishi("D100")
     assert (dev, num, is_bit) == ("D100"[:1], "100", False)
     assert parse_mitsubishi("M100")[2] is True

@@ -136,6 +136,25 @@
         }
         return this.tagDriver;
       },
+      addrAlias() {
+        if (!this.tagDriver || this.tagDriver.key !== 'siemens_s7') return '';
+        const m = /^V([BWD])?(\d+)(?:\.([0-7]))?$/.exec(String(this.tagForm.address || '').trim().toUpperCase().replace(/\s+/g, ''));
+        if (!m) return '';
+        const kind = m[1] || 'B';
+        if (m[3] !== undefined) {
+          if (kind === 'W' || kind === 'D') return '';
+          return `保存为 DB1.DBX${m[2]}.${m[3]}（200 SMART 的 V 区 = DB1）`;
+        }
+        return `保存为 DB1.DB${kind}${m[2]}（200 SMART 的 V 区 = DB1）`;
+      },
+      addrWarn() {
+        if (!this.tagDriver || this.tagDriver.key !== 'siemens_s7') return '';
+        const s = String(this.tagForm.address || '').trim().toUpperCase().replace(/\s+/g, '');
+        if (/^(M|MB|MW|MD|I|IB|IW|ID|E|EB|EW|ED|Q|QB|QW|QD|A|AB|AW|AD|PI|PQ)\d+/.test(s)) {
+          return '如果这台是 S7-200 SMART：它只对 V 区开放读写，M/I/Q 区会读不到，建议改填 VW100 这类 V 区地址';
+        }
+        return '';
+      },
       uptimeText() {
         const s = Number(this.info.uptime || 0);
         const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);

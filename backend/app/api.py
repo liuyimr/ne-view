@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from . import db, engine
 from .config import TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
+from .drivers.addr import normalize_siemens
 from .security import make_token, verify_token
 
 router = APIRouter(prefix="/api")
@@ -26,6 +27,14 @@ TAG_COLUMNS = [
     "length", "writable", "record", "sim", "alarm_enabled", "alarm_hihi", "alarm_high",
     "alarm_low", "alarm_lolo", "sort",
 ]
+
+
+def _norm_address(device_id: int, address: str) -> str:
+    """按设备驱动规范化地址：S7-200 SMART 的 V 区写法统一存成 DB1.*。"""
+    dev = db.one("SELECT driver FROM devices WHERE id=?", (device_id,))
+    if dev and dev.get("driver") == "siemens_s7":
+        return normalize_siemens(address)
+    return str(address or "").strip()
 
 
 # ------------------------------------------------------------------ 鉴权
@@ -334,6 +343,7 @@ def create_tag(body: TagIn, user: dict = Depends(current_user)):
         raise HTTPException(status_code=400, detail="请选择所属设备")
     payload = body.model_dump()
     device_id = payload.pop("device_id")
+    payload["address"] = _norm_address(device_id, payload["address"])
     cols = ", ".join(["device_id"] + TAG_COLUMNS)
     marks = ", ".join(["?"] * (len(TAG_COLUMNS) + 1))
     values = [device_id] + [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
@@ -349,6 +359,7 @@ def update_tag(tag_id: int, body: TagIn, user: dict = Depends(current_user)):
         raise HTTPException(status_code=404, detail="点位不存在")
     payload = body.model_dump()
     payload.pop("device_id", None)
+    payload["address"] = _norm_address(row["device_id"], payload["address"])
     sets = ", ".join(f"{c}=?" for c in TAG_COLUMNS)
     values = [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
     db.execute(f"UPDATE tags SET {sets} WHERE id=?", values + [tag_id])
@@ -380,6 +391,7 @@ def batch_tags(body: BatchTagsIn, user: dict = Depends(current_user)):
             errors.append(f"第 {line_no} 行：至少需要「名称, 地址」")
             continue
         name, address = parts[0], parts[1]
+        address = _norm_address(body.device_id, address)
         data_type = parts[2] if len(parts) > 2 and parts[2] else "auto"
         unit = parts[3] if len(parts) > 3 else ""
         try:

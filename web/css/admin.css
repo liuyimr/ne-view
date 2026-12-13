@@ -101,6 +101,8 @@ table.data td.num { font-family: var(--num-font); font-variant-numeric: tabular-
 .field { margin-bottom: 13px; }
 .field label { display: block; font-size: 12px; color: #8fb0d4; margin-bottom: 6px; }
 .field .tip { font-size: 11px; color: #53708f; margin-top: 5px; line-height: 1.5; }
+.field .tip.warn { color: #fbbf24; }
+.field .tip.alias { color: #7dd3fc; }
 
 /* 字段标签旁的小问号 */
 .lblrow { display: flex; align-items: center; gap: 8px; }
@@ -129,6 +131,9 @@ table.data td.num { font-family: var(--num-font); font-variant-numeric: tabular-
 .addr-modal .addr-lead { font-size: 12px; color: #7f9dbb; margin: -6px 0 14px; line-height: 1.6; }
 .addr-modal .addr-lead b { color: #cfe6fb; font-weight: 600; }
 .addr-list { display: flex; flex-direction: column; gap: 8px; }
+.addr-modal .addr-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.addr-modal .addr-item { grid-template-columns: 1fr; gap: 3px; align-items: start; }
+.addr-modal .addr-item .ai-go { display: none; }
 .addr-item {
   display: grid; grid-template-columns: 210px 1fr auto; align-items: center; gap: 12px;
   width: 100%; text-align: left; cursor: pointer; padding: 9px 12px; border-radius: 9px;
