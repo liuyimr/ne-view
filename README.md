@@ -77,7 +77,7 @@ python backend/run.py 8000
 
 | 驱动 | 适用设备 | 地址写法示例 |
 | --- | --- | --- |
-| 西门子 S7 | S7-200 SMART / 300 / 400 / 1200 / 1500 | `DB1.DBD0` `DB1.DBW2` `DB1.DBX4.0` `MW10` `Q0.0` |
+| 西门子 S7 | S7-200 SMART / 300 / 400 / 1200 / 1500 | `DB1.DBD0` `DB1.DBW2` `DB1.DBX4.0` `MW10` `VW100`（200 SMART） |
 | 三菱 MC | FX5U / Q / L / iQ-R（3E 二进制帧） | `D100` `M100` `X0` `W1A` `D1A0` |
 | 欧姆龙 FINS | CJ / CS / CP / NJ（TCP 9600，可选 UDP） | `D100` `D100.3` `W1.02` `CIO100` `H10` |
 | Modbus TCP | PLC、仪表、变频器、网关（502） | `40001` `30001` `00001` `HR10` |
