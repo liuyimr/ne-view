@@ -91,7 +91,7 @@ table.data tr:hover td { background: rgba(34, 211, 238, .035); }
 table.data td.num { font-family: var(--num-font); font-variant-numeric: tabular-nums; }
 .empty-row { text-align: center; color: #5f7d9e; padding: 26px 0 !important; }
 
-.badge { padding: 2.5px 9px; border-radius: 999px; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; }
+.badge { white-space: nowrap; padding: 2.5px 9px; border-radius: 999px; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; }
 .badge.on { background: rgba(52, 211, 153, .13); color: #6ee7b7; }
 .badge.off { background: rgba(148, 163, 184, .12); color: #94a3b8; }
 .badge.err { background: rgba(244, 63, 94, .14); color: #fda4af; }
@@ -365,3 +365,14 @@ table.data td.nowrap { white-space:nowrap; overflow:hidden; text-overflow:ellips
 .tpl-tags { display:flex; flex-wrap:wrap; gap:6px; }
 .tpl-ft { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:2px; }
 .tpl-ft .muted { font-size:11.5px; }
+
+/* 驱动诊断：最近错误列限宽两行，避免被挤成竖排 */
+.diag-poll { font-size: 11px; color: #53708f; }
+table.data td.diag-err { width: 300px; min-width: 200px; max-width: 320px; }
+.diag-err-txt {
+  font-size: 12px; line-height: 1.55; color: #7e9cbb; word-break: break-all;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+table.data td.diag-err:hover .diag-err-txt { -webkit-line-clamp: 6; }
+table.data td.diag-err { width: 240px; min-width: 180px; max-width: 260px; }
+table.data td.right { white-space: nowrap; }

@@ -192,17 +192,17 @@
             <table class="data">
               <thead>
                 <tr>
-                  <th style="width:200px">设备</th><th style="width:130px">驱动</th><th style="width:100px">状态</th>
-                  <th style="width:90px">读取</th><th style="width:80px">错误</th><th style="width:90px">成功率</th>
-                  <th style="width:100px">平均延迟</th><th style="width:100px">最大延迟</th>
-                  <th style="width:90px">周期</th><th>最近错误</th><th class="right" style="width:150px">操作</th>
+                  <th style="width:175px">设备</th><th style="width:112px">驱动 / 周期</th><th style="width:104px">状态</th>
+                  <th style="width:68px">读取</th><th style="width:62px">错误</th><th style="width:76px">成功率</th>
+                  <th style="width:120px">延迟 平均/最大</th><th style="min-width:200px">最近错误</th>
+                  <th class="right" style="width:172px">操作</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!diagDevices().length"><td colspan="11" class="empty-row">还没有设备</td></tr>
+                <tr v-if="!diagDevices().length"><td colspan="9" class="empty-row">还没有设备</td></tr>
                 <tr v-for="d in diagDevices()" :key="d.id">
                   <td>{{ d.name }}</td>
-                  <td class="muted">{{ d.driver_name || d.driver }}</td>
+                  <td class="muted">{{ d.driver_name || d.driver }}<span class="diag-poll"> · {{ d.poll_interval }}s</span></td>
                   <td>
                     <span class="badge" :class="d.status === 'online' ? 'on' : (d.status === 'disabled' ? 'info' : 'err')">{{ d.status_text }}</span>
                   </td>
@@ -211,10 +211,10 @@
                   <td class="num" :style="{ color: (d.success_rate !== null && d.success_rate !== undefined && d.success_rate < 95) ? '#fda4af' : '#6ee7b7' }">
                     {{ (d.success_rate === null || d.success_rate === undefined) ? '—' : d.success_rate + '%' }}
                   </td>
-                  <td class="num muted">{{ d.latency_avg !== null && d.latency_avg !== undefined ? d.latency_avg + ' ms' : '—' }}</td>
-                  <td class="num muted">{{ d.latency_max !== null && d.latency_max !== undefined ? d.latency_max + ' ms' : '—' }}</td>
-                  <td class="num muted">{{ d.poll_interval }} s</td>
-                  <td class="muted" style="font-size:12px">{{ d.last_error || '—' }}</td>
+                  <td class="num muted">
+                    {{ (d.latency_avg === null || d.latency_avg === undefined) ? '—' : d.latency_avg + ' / ' + d.latency_max + ' ms' }}
+                  </td>
+                  <td class="diag-err" :title="d.last_error || ''"><div class="diag-err-txt">{{ d.last_error || '—' }}</div></td>
                   <td class="right">
                     <button class="btn sm" @click="testDevice(d)">测试</button>
                     <button class="btn sm" @click="restartDevice(d)">重启驱动</button>

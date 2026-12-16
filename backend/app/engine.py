@@ -321,6 +321,8 @@ class DeviceWorker(threading.Thread):
                 self._driver = create_driver(self.device["driver"], cfg)
                 self._driver.connect()
             except Exception as exc:        # noqa: BLE001
+                # 连不上也要计数，否则诊断页会出现“通讯异常但累计错误 0”的矛盾
+                self._stat_error(str(exc))
                 self._set_status("error", str(exc))
                 self._stop.wait(RETRY_SECONDS)
                 continue

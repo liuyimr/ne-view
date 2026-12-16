@@ -71,12 +71,38 @@ jobs:
             dist/*.zip
             dist/*.sha256
 
+      # Release 正文只放本版本的更新说明，不要把整份 CHANGELOG 贴上去
+      - name: 生成本版更新说明
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $out = @()
+          $on = $false
+          foreach ($l in $lines) {
+            if ($l -match '^##\s+\[') {
+              if ($on) { break }
+              if ($l -match [regex]::Escape("[$v]")) { $on = $true; continue }
+            }
+            if ($on) { $out += $l }
+          }
+          if (-not $out) { $out = @("NE-View v$v") }
+          $footer = @(
+            '',
+            '---',
+            '',
+            '**下载后怎么用**：解压 → 双击 `start.bat` → 浏览器打开 http://localhost:8000 ，默认账号 `admin / admin123`（登录后请改密码）。',
+            '',
+            '文档：[README](https://github.com/liuyimr/ne-view/blob/main/README.md) · [现场对接手册](https://github.com/liuyimr/ne-view/blob/main/docs/技术方案与现场对接.md)'
+          )
+          ($out + $footer) -join "`n" | Set-Content release-notes.md -Encoding utf8
+
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           name: NE-View v${{ steps.ver.outputs.version }}
-          body_path: CHANGELOG.md
+          body_path: release-notes.md
           files: |
             dist/*.zip
             dist/*.sha256
