@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import platform
 import time
 from typing import Any
@@ -12,15 +13,19 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import db, engine
-from .config import TOKEN_TTL
+from . import db, engine, templates
+from .config import DB_PATH, TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
 from .drivers.addr import normalize_siemens
 from .security import make_token, verify_token
 
 router = APIRouter(prefix="/api")
 START_TS = time.time()
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
+
+# 角色：管理员（全部 + 用户管理）、工程师（配置 + 调试 + 写值）、操作员（只看 + 写值）
+ROLE_NAMES = {"admin": "管理员", "engineer": "工程师", "operator": "操作员"}
+ROLE_KEYS = tuple(ROLE_NAMES)
 
 TAG_COLUMNS = [
     "name", "address", "data_type", "word_order", "scale", "offset", "decimals", "unit",
@@ -48,6 +53,23 @@ def current_user(authorization: str | None = Header(default=None),
     if not payload:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     return payload
+
+
+def role_of(user: dict | None) -> str:
+    return ((user or {}).get("r") or "operator").strip() or "operator"
+
+
+def require_config(user: dict = Depends(current_user)) -> dict:
+    """配置类操作：工程师 / 管理员。操作员只能看和写值。"""
+    if role_of(user) not in ("admin", "engineer"):
+        raise HTTPException(status_code=403, detail="当前账号没有配置权限，请用工程师或管理员登录")
+    return user
+
+
+def require_admin(user: dict = Depends(current_user)) -> dict:
+    if role_of(user) != "admin":
+        raise HTTPException(status_code=403, detail="只有管理员可以管理账号")
+    return user
 
 
 # ------------------------------------------------------------------ 模型
@@ -113,7 +135,28 @@ class WidgetIn(BaseModel):
     px_w: int | None = None
     px_h: int | None = None
     z: int = 0
+    locked: bool = False
+    hidden: bool = False
+    group_id: str = ""
     sort: int = 0
+
+
+class UserIn(BaseModel):
+    username: str
+    password: str = ""
+    role: str = "operator"
+
+
+class UserEditIn(BaseModel):
+    password: str = ""
+    role: str = ""
+
+
+class TemplateIn(BaseModel):
+    template: str
+    name: str = ""
+    title: str = ""
+    bind: bool = True
 
 
 class ScreenIn(BaseModel):
@@ -173,6 +216,9 @@ def _widget_out(row: dict) -> dict:
     out["px_w"] = int(out.get("px_w") or 240)
     out["px_h"] = int(out.get("px_h") or 130)
     out["z"] = int(row.get("z") or 0)
+    out["locked"] = bool(row.get("locked"))
+    out["hidden"] = bool(row.get("hidden"))
+    out["group_id"] = row.get("group_id") or ""
     return out
 
 
@@ -217,7 +263,9 @@ def login(body: LoginIn, request: Request):
 
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
-    return {"username": user["u"], "role": user["r"]}
+    role = role_of(user)
+    return {"username": user["u"], "role": role, "role_name": ROLE_NAMES.get(role, role),
+            "can_config": role in ("admin", "engineer"), "can_admin": role == "admin"}
 
 
 @router.post("/password")
@@ -227,6 +275,83 @@ def change_password(body: PasswordIn, user: dict = Depends(current_user)):
         raise HTTPException(status_code=400, detail="原密码不正确")
     pw, salt = db.hash_password(body.new_password)
     db.execute("UPDATE users SET password_hash=?, salt=? WHERE id=?", (pw, salt, row["id"]))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 账号与角色
+def _user_count_admins() -> int:
+    return int((db.one("SELECT COUNT(*) AS c FROM users WHERE role='admin'") or {}).get("c", 0))
+
+
+@router.get("/users")
+def list_users(user: dict = Depends(require_admin)):
+    rows = db.query("SELECT id, username, role, created_at FROM users ORDER BY id")
+    for row in rows:
+        row["role_name"] = ROLE_NAMES.get(row["role"], row["role"])
+        row["is_self"] = row["username"] == user["u"]
+    return {
+        "users": rows,
+        "roles": [
+            {"key": "admin", "name": "管理员", "desc": "全部权限，含账号管理"},
+            {"key": "engineer", "name": "工程师", "desc": "改设备/点位/画面/设置，可写值"},
+            {"key": "operator", "name": "操作员", "desc": "只读配置，可在大屏写值"},
+        ],
+    }
+
+
+@router.post("/users")
+def create_user(body: UserIn, user: dict = Depends(require_admin)):
+    name = body.username.strip()
+    if len(name) < 3:
+        raise HTTPException(status_code=400, detail="用户名至少 3 个字符")
+    if len(body.password or "") < 6:
+        raise HTTPException(status_code=400, detail="密码至少 6 位")
+    if body.role not in ROLE_KEYS:
+        raise HTTPException(status_code=400, detail="角色不存在")
+    if db.one("SELECT id FROM users WHERE username=?", (name,)):
+        raise HTTPException(status_code=400, detail="用户名已存在")
+    pw, salt = db.hash_password(body.password)
+    uid = db.execute(
+        "INSERT INTO users(username, password_hash, salt, role, created_at) VALUES(?,?,?,?,?)",
+        (name, pw, salt, body.role, int(time.time())),
+    )
+    db.oplog(kind="user", username=user["u"], ok=True, message=f"新增账号 {name}（{ROLE_NAMES[body.role]}）")
+    return {"id": uid}
+
+
+@router.put("/users/{user_id}")
+def update_user(user_id: int, body: UserEditIn, user: dict = Depends(require_admin)):
+    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    if body.role:
+        if body.role not in ROLE_KEYS:
+            raise HTTPException(status_code=400, detail="角色不存在")
+        if row["role"] == "admin" and body.role != "admin" and _user_count_admins() <= 1:
+            raise HTTPException(status_code=400, detail="至少要保留一个管理员")
+        db.execute("UPDATE users SET role=? WHERE id=?", (body.role, user_id))
+        db.oplog(kind="user", username=user["u"], ok=True,
+                 message=f"账号 {row['username']} 角色改为 {ROLE_NAMES[body.role]}")
+    if body.password:
+        if len(body.password) < 6:
+            raise HTTPException(status_code=400, detail="密码至少 6 位")
+        pw, salt = db.hash_password(body.password)
+        db.execute("UPDATE users SET password_hash=?, salt=? WHERE id=?", (pw, salt, user_id))
+        db.oplog(kind="user", username=user["u"], ok=True, message=f"重置账号 {row['username']} 的密码")
+    return {"ok": True}
+
+
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int, user: dict = Depends(require_admin)):
+    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    if row["username"] == user["u"]:
+        raise HTTPException(status_code=400, detail="不能删除当前登录的账号")
+    if row["role"] == "admin" and _user_count_admins() <= 1:
+        raise HTTPException(status_code=400, detail="至少要保留一个管理员")
+    db.execute("DELETE FROM users WHERE id=?", (user_id,))
+    db.oplog(kind="user", username=user["u"], ok=True, message=f"删除账号 {row['username']}")
     return {"ok": True}
 
 
@@ -252,7 +377,7 @@ def list_devices():
 
 
 @router.post("/devices")
-def create_device(body: DeviceIn, user: dict = Depends(current_user)):
+def create_device(body: DeviceIn, user: dict = Depends(require_config)):
     if body.driver not in {d["key"] for d in driver_meta()}:
         raise HTTPException(status_code=400, detail="驱动类型不存在")
     device_id = db.execute(
@@ -265,7 +390,7 @@ def create_device(body: DeviceIn, user: dict = Depends(current_user)):
 
 
 @router.put("/devices/{device_id}")
-def update_device(device_id: int, body: DeviceIn, user: dict = Depends(current_user)):
+def update_device(device_id: int, body: DeviceIn, user: dict = Depends(require_config)):
     if not db.one("SELECT id FROM devices WHERE id=?", (device_id,)):
         raise HTTPException(status_code=404, detail="设备不存在")
     db.execute(
@@ -278,7 +403,7 @@ def update_device(device_id: int, body: DeviceIn, user: dict = Depends(current_u
 
 
 @router.delete("/devices/{device_id}")
-def delete_device(device_id: int, user: dict = Depends(current_user)):
+def delete_device(device_id: int, user: dict = Depends(require_config)):
     db.execute("DELETE FROM tags WHERE device_id=?", (device_id,))
     db.execute("DELETE FROM devices WHERE id=?", (device_id,))
     engine.runtime.remove_device(device_id)
@@ -286,7 +411,7 @@ def delete_device(device_id: int, user: dict = Depends(current_user)):
 
 
 @router.post("/devices/{device_id}/test")
-def test_device(device_id: int, user: dict = Depends(current_user)):
+def test_device(device_id: int, user: dict = Depends(require_config)):
     dev = db.one("SELECT * FROM devices WHERE id=?", (device_id,))
     if not dev:
         raise HTTPException(status_code=404, detail="设备不存在")
@@ -321,7 +446,7 @@ def test_device(device_id: int, user: dict = Depends(current_user)):
 
 
 @router.post("/devices/{device_id}/restart")
-def restart_device(device_id: int, user: dict = Depends(current_user)):
+def restart_device(device_id: int, user: dict = Depends(require_config)):
     db.execute("UPDATE devices SET status='connecting', last_error='' WHERE id=?", (device_id,))
     _refresh_runtime(device_id)
     return {"ok": True}
@@ -338,7 +463,7 @@ def list_tags(device_id: int | None = None):
 
 
 @router.post("/tags")
-def create_tag(body: TagIn, user: dict = Depends(current_user)):
+def create_tag(body: TagIn, user: dict = Depends(require_config)):
     if not body.device_id or not db.one("SELECT id FROM devices WHERE id=?", (body.device_id,)):
         raise HTTPException(status_code=400, detail="请选择所属设备")
     payload = body.model_dump()
@@ -353,7 +478,7 @@ def create_tag(body: TagIn, user: dict = Depends(current_user)):
 
 
 @router.put("/tags/{tag_id}")
-def update_tag(tag_id: int, body: TagIn, user: dict = Depends(current_user)):
+def update_tag(tag_id: int, body: TagIn, user: dict = Depends(require_config)):
     row = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
     if not row:
         raise HTTPException(status_code=404, detail="点位不存在")
@@ -368,7 +493,7 @@ def update_tag(tag_id: int, body: TagIn, user: dict = Depends(current_user)):
 
 
 @router.delete("/tags/{tag_id}")
-def delete_tag(tag_id: int, user: dict = Depends(current_user)):
+def delete_tag(tag_id: int, user: dict = Depends(require_config)):
     row = db.one("SELECT device_id FROM tags WHERE id=?", (tag_id,))
     db.execute("DELETE FROM tags WHERE id=?", (tag_id,))
     if row:
@@ -377,7 +502,7 @@ def delete_tag(tag_id: int, user: dict = Depends(current_user)):
 
 
 @router.post("/tags/batch")
-def batch_tags(body: BatchTagsIn, user: dict = Depends(current_user)):
+def batch_tags(body: BatchTagsIn, user: dict = Depends(require_config)):
     if not db.one("SELECT id FROM devices WHERE id=?", (body.device_id,)):
         raise HTTPException(status_code=400, detail="设备不存在")
     created, errors = 0, []
@@ -471,7 +596,7 @@ def get_screen(screen_id: int = 1):
 
 
 @router.put("/screen/{screen_id}")
-def update_screen(screen_id: int, body: ScreenIn, user: dict = Depends(current_user)):
+def update_screen(screen_id: int, body: ScreenIn, user: dict = Depends(require_config)):
     db.execute(
         "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)"
         " ON CONFLICT(id) DO UPDATE SET name=excluded.name, title=excluded.title,"
@@ -502,7 +627,7 @@ def list_screens():
 
 
 @router.post("/screens")
-def create_screen(body: ScreenIn, user: dict = Depends(current_user)):
+def create_screen(body: ScreenIn, user: dict = Depends(require_config)):
     max_id = (db.one("SELECT COALESCE(MAX(id),0) AS m FROM screens") or {}).get("m", 0)
     max_sort = (db.one("SELECT COALESCE(MAX(sort),0) AS m FROM screens") or {}).get("m", 0)
     sid = int(max_id) + 1
@@ -515,7 +640,7 @@ def create_screen(body: ScreenIn, user: dict = Depends(current_user)):
 
 
 @router.delete("/screens/{screen_id}")
-def delete_screen(screen_id: int, user: dict = Depends(current_user)):
+def delete_screen(screen_id: int, user: dict = Depends(require_config)):
     total = (db.one("SELECT COUNT(*) AS c FROM screens") or {}).get("c", 0)
     if int(total) <= 1:
         raise HTTPException(status_code=400, detail="至少要保留一个屏幕")
@@ -525,7 +650,7 @@ def delete_screen(screen_id: int, user: dict = Depends(current_user)):
 
 
 @router.post("/screens/{screen_id}/duplicate")
-def duplicate_screen(screen_id: int, user: dict = Depends(current_user)):
+def duplicate_screen(screen_id: int, user: dict = Depends(require_config)):
     src = db.one("SELECT * FROM screens WHERE id=?", (screen_id,))
     if not src:
         raise HTTPException(status_code=404, detail="屏幕不存在")
@@ -540,31 +665,35 @@ def duplicate_screen(screen_id: int, user: dict = Depends(current_user)):
     for w in db.query("SELECT * FROM widgets WHERE screen_id=? ORDER BY sort, id", (screen_id,)):
         db.execute(
             "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
-            "px_x,px_y,px_w,px_h,z,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "px_x,px_y,px_w,px_h,z,locked,hidden,group_id,sort)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, w["type"], w["title"], w["subtitle"], w["tags"], w["options"], w["x"], w["y"],
              w["w"], w["h"], w.get("px_x") or 0, w.get("px_y") or 0, w.get("px_w") or 0,
-             w.get("px_h") or 0, w.get("z") or 0, w.get("sort") or 0),
+             w.get("px_h") or 0, w.get("z") or 0, w.get("locked") or 0, w.get("hidden") or 0,
+             w.get("group_id") or "", w.get("sort") or 0),
         )
     return {"id": sid}
 
 
 @router.post("/widgets")
-def create_widget(body: WidgetIn, user: dict = Depends(current_user)):
+def create_widget(body: WidgetIn, user: dict = Depends(require_config)):
     px = (body.px_x, body.px_y, body.px_w, body.px_h)
     if px[2] is None or px[3] is None or int(px[2]) <= 0 or int(px[3]) <= 0:
         px = db.px_from_grid(body.x, body.y, max(1, body.w), max(1, body.h))
     wid = db.execute(
         "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
-        "px_x,px_y,px_w,px_h,z,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "px_x,px_y,px_w,px_h,z,locked,hidden,group_id,sort)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (body.screen_id, body.type, body.title, body.subtitle, json.dumps(body.tags),
          json.dumps(body.options, ensure_ascii=False), body.x, body.y, body.w, body.h,
-         int(px[0] or 0), int(px[1] or 0), int(px[2]), int(px[3]), body.z, body.sort),
+         int(px[0] or 0), int(px[1] or 0), int(px[2]), int(px[3]), body.z,
+         int(body.locked), int(body.hidden), body.group_id or "", body.sort),
     )
     return {"id": wid}
 
 
 @router.put("/widgets/{widget_id}")
-def update_widget(widget_id: int, body: WidgetIn, user: dict = Depends(current_user)):
+def update_widget(widget_id: int, body: WidgetIn, user: dict = Depends(require_config)):
     row = db.one("SELECT * FROM widgets WHERE id=?", (widget_id,))
     if not row:
         raise HTTPException(status_code=404, detail="组件不存在")
@@ -574,22 +703,24 @@ def update_widget(widget_id: int, body: WidgetIn, user: dict = Depends(current_u
     px_h = int(body.px_h if body.px_h is not None else (row.get("px_h") or 130))
     db.execute(
         "UPDATE widgets SET screen_id=?, type=?, title=?, subtitle=?, tags=?, options=?,"
-        " x=?, y=?, w=?, h=?, px_x=?, px_y=?, px_w=?, px_h=?, z=?, sort=? WHERE id=?",
+        " x=?, y=?, w=?, h=?, px_x=?, px_y=?, px_w=?, px_h=?, z=?,"
+        " locked=?, hidden=?, group_id=?, sort=? WHERE id=?",
         (body.screen_id, body.type, body.title, body.subtitle, json.dumps(body.tags),
          json.dumps(body.options, ensure_ascii=False), body.x, body.y, body.w, body.h,
-         px_x, px_y, px_w, px_h, body.z, body.sort, widget_id),
+         px_x, px_y, px_w, px_h, body.z, int(body.locked), int(body.hidden),
+         body.group_id or "", body.sort, widget_id),
     )
     return {"ok": True}
 
 
 @router.delete("/widgets/{widget_id}")
-def delete_widget(widget_id: int, user: dict = Depends(current_user)):
+def delete_widget(widget_id: int, user: dict = Depends(require_config)):
     db.execute("DELETE FROM widgets WHERE id=?", (widget_id,))
     return {"ok": True}
 
 
 @router.post("/widgets/layout")
-def save_layout(body: LayoutIn, user: dict = Depends(current_user)):
+def save_layout(body: LayoutIn, user: dict = Depends(require_config)):
     for item in body.items:
         if "id" not in item:
             continue
@@ -711,7 +842,7 @@ def _oplog_filter(kind: str, username: str, q: str, start: int, end: int, ok: st
 @router.get("/oplogs")
 def list_oplogs(limit: int = 50, offset: int = 0, kind: str = "", username: str = "",
                 q: str = "", start: int = 0, end: int = 0, ok: str = "",
-                user: dict = Depends(current_user)):
+                user: dict = Depends(require_config)):
     cond, args = _oplog_filter(kind, username, q, start, end, ok)
     total = int((db.one(f"SELECT COUNT(*) AS c FROM oplogs WHERE {cond}", args) or {}).get("c", 0))
     rows = db.query(
@@ -753,6 +884,132 @@ def export_oplogs(kind: str = "", username: str = "", q: str = "", start: int = 
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
+# ------------------------------------------------------------------ 诊断
+def _human_size(n: int) -> str:
+    size = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+@router.get("/diagnostics")
+def diagnostics(user: dict = Depends(require_config)):
+    """驱动诊断：采集次数、错误数、成功率、延迟、最近错误、库体积。"""
+    snap = engine.runtime.snapshot()
+    rows = db.query("SELECT * FROM devices ORDER BY id")
+    drv_names = {d["key"]: d["name"] for d in driver_meta()}
+    out = []
+    for dev in rows:
+        runtime = snap["devices"].get(dev["id"], {})
+        stats = dict(snap["stats"].get(dev["id"], {}))
+        reads = int(stats.get("reads", 0) or 0)
+        errors = int(stats.get("errors", 0) or 0)
+        total = reads + errors
+        tag_count = int((db.one("SELECT COUNT(*) AS c FROM tags WHERE device_id=?", (dev["id"],)) or {}).get("c", 0))
+        out.append({
+            "id": dev["id"],
+            "name": dev["name"],
+            "driver": dev["driver"],
+            "driver_name": drv_names.get(dev["driver"], dev["driver"]),
+            "enabled": bool(dev["enabled"]),
+            "poll_interval": dev["poll_interval"],
+            "status": runtime.get("status") or ("disabled" if not dev["enabled"] else "offline"),
+            "error": runtime.get("error") or "",
+            "last_ok": runtime.get("last_ok") or dev.get("last_ok") or 0,
+            "points": runtime.get("points") or tag_count,
+            "tag_count": tag_count,
+            "reads": reads,
+            "errors": errors,
+            "success_rate": round(reads * 100.0 / total, 1) if total else None,
+            "latency": stats.get("latency"),
+            "latency_avg": stats.get("latency_avg"),
+            "latency_max": stats.get("latency_max"),
+            "last_cycle": stats.get("last_cycle"),
+            "last_error": stats.get("last_error") or dev.get("last_error") or "",
+            "since": stats.get("since") or 0,
+            "samples": stats.get("samples") or [],
+            "config": _device_out(dev)["config"],
+        })
+    history_rows = int((db.one("SELECT COUNT(*) AS c FROM history") or {}).get("c", 0))
+    oldest = db.one("SELECT MIN(ts) AS t FROM history") or {}
+    try:
+        # WAL 模式下新数据先在 -wal 里，只统计主文件会严重偏小
+        db_size = sum(
+            p.stat().st_size for p in (DB_PATH, DB_PATH.with_name(DB_PATH.name + "-wal"),
+                                       DB_PATH.with_name(DB_PATH.name + "-shm"))
+            if p.exists()
+        )
+    except OSError:
+        db_size = 0
+    return {
+        "devices": out,
+        "summary": {
+            "reads": sum(int(d.get("reads") or 0) for d in out),
+            "errors": sum(int(d.get("errors") or 0) for d in out),
+            "online": sum(1 for d in out if d.get("status") == "online"),
+            "total": len(out),
+        },
+        "system": {
+            "version": APP_VERSION,
+            "uptime": int(time.time() - START_TS),
+            "history_rows": history_rows,
+            "history_oldest": oldest.get("t") or 0,
+            "history_days": db.get_setting("history_days", "30"),
+            "record_interval": db.get_setting("record_interval", "5"),
+            "db_size": db_size,
+            "db_size_human": _human_size(db_size),
+            "queue": engine.runtime.history_q.qsize(),
+            "tags": int((db.one("SELECT COUNT(*) AS c FROM tags") or {}).get("c", 0)),
+            "devices": len(rows),
+            "os": f"{platform.system()} {platform.release()}",
+            "python": platform.python_version(),
+        },
+    }
+
+
+# ------------------------------------------------------------------ 行业模板
+@router.get("/templates")
+def list_templates():
+    return {"templates": templates.catalog()}
+
+
+@router.post("/screens/from-template")
+def screen_from_template(body: TemplateIn, user: dict = Depends(require_config)):
+    tpl = templates.get(body.template)
+    if not tpl:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    max_id = int((db.one("SELECT COALESCE(MAX(id),0) AS m FROM screens") or {}).get("m", 0))
+    max_sort = int((db.one("SELECT COALESCE(MAX(sort),0) AS m FROM screens") or {}).get("m", 0))
+    sid = max_id + 1
+    title = body.title or tpl.get("title") or tpl["name"]
+    db.execute(
+        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)",
+        (sid, body.name or tpl["name"], title, tpl.get("subtitle") or "",
+         json.dumps({"rotate": 0, "cols": 12, "rows": 8}, ensure_ascii=False), max_sort + 1),
+    )
+    tags = [_tag_out(r) for r in db.query("SELECT * FROM tags ORDER BY device_id, sort, id")]
+    bound, total = 0, 0
+    for sort, w in enumerate(tpl["widgets"]):
+        tag_ids = templates.pick_tags(w, tags) if body.bind else []
+        total += 1
+        if tag_ids:
+            bound += 1
+        db.execute(
+            "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
+            "px_x,px_y,px_w,px_h,z,locked,hidden,group_id,sort)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, w["type"], w.get("title", ""), w.get("subtitle", ""), json.dumps(tag_ids),
+             json.dumps(w.get("options") or {}, ensure_ascii=False), 0, 0, 1, 1,
+             int(w.get("px_x", 0)), int(w.get("px_y", 0)), int(w.get("px_w", 300)),
+             int(w.get("px_h", 160)), int(w.get("z", 0)), 0, 0, "", sort),
+        )
+    db.oplog(kind="config", username=user["u"], ok=True,
+             message=f"按模板「{tpl['name']}」新建屏幕 {sid}（绑定 {bound}/{total} 个组件）")
+    return {"id": sid, "bound": bound, "total": total}
+
+
 # ------------------------------------------------------------------ 系统
 @router.get("/settings")
 def get_settings():
@@ -760,7 +1017,7 @@ def get_settings():
 
 
 @router.put("/settings")
-def put_settings(body: SettingsIn, user: dict = Depends(current_user)):
+def put_settings(body: SettingsIn, user: dict = Depends(require_config)):
     for key, value in body.values.items():
         db.set_setting(key, str(value))
     return {"ok": True}
@@ -786,7 +1043,7 @@ def system_info():
 
 
 @router.get("/backup")
-def backup(user: dict = Depends(current_user)):
+def backup(user: dict = Depends(require_config)):
     return {
         "version": 1,
         "created_at": int(time.time()),
@@ -799,7 +1056,7 @@ def backup(user: dict = Depends(current_user)):
 
 
 @router.post("/restore")
-def restore(body: dict, user: dict = Depends(current_user)):
+def restore(body: dict, user: dict = Depends(require_config)):
     """整包恢复配置（不含历史与报警记录）。"""
     if not body.get("devices"):
         raise HTTPException(status_code=400, detail="配置文件格式不正确")
@@ -827,12 +1084,17 @@ def restore(body: dict, user: dict = Depends(current_user)):
         tag_map[tag.get("id")] = new_id
     for widget in body.get("widgets", []):
         db.execute(
-            "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,sort)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
+            "px_x,px_y,px_w,px_h,z,locked,hidden,group_id,sort)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (widget.get("screen_id", 1), widget.get("type"), widget.get("title", ""),
              widget.get("subtitle", ""), json.dumps([tag_map.get(t, t) for t in widget.get("tags") or []]),
              json.dumps(widget.get("options") or {}, ensure_ascii=False), widget.get("x", 0),
-             widget.get("y", 0), widget.get("w", 3), widget.get("h", 2), widget.get("sort", 0)),
+             widget.get("y", 0), widget.get("w", 3), widget.get("h", 2),
+             int(widget.get("px_x") or 0), int(widget.get("px_y") or 0),
+             int(widget.get("px_w") or 0), int(widget.get("px_h") or 0),
+             int(widget.get("z") or 0), int(bool(widget.get("locked"))), int(bool(widget.get("hidden"))),
+             widget.get("group_id") or "", widget.get("sort", 0)),
         )
     engine.runtime.started = False
     engine.runtime.start()

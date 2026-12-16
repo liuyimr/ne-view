@@ -41,6 +41,11 @@
         values: {}, devState: {}, alarms: {}, buf: {},
         clock: '--:--:--', dateText: '', scale: 1, connected: false, ws: null,
         logoOk: true,
+        /* 移动端 */
+        isMobile: false, mobTab: 'data',
+        /* 报警声 */
+        soundOn: localStorage.getItem('ne_sound') !== '0',
+        audioCtx: null, knownAlarms: {},
         /* 写值 / 登录 */
         authToken: localStorage.getItem('ne_screen_token') || '',
         authUser: localStorage.getItem('ne_screen_user') || '',
@@ -69,7 +74,27 @@
       alarmList() {
         const order = { hihi: 0, high: 1, low: 2, lolo: 3 };
         return Object.values(this.alarms).sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9) || b.ts - a.ts);
-      }
+      },
+      /* 隐藏的组件不渲染到大屏 */
+      visibleWidgets() {
+        return this.widgets.filter((w) => !w.hidden);
+      },
+      /* 手机视图：把每块屏上的点位拍平成一个列表，去重后按设备排序 */
+      mobItems() {
+        const seen = new Set();
+        const items = [];
+        this.visibleWidgets.forEach((w) => {
+          if (!['kpi', 'gauge', 'table', 'control', 'bar', 'pie', 'line'].includes(w.type)) return;
+          (w.tags || []).forEach((id) => {
+            const tag = this.tagOf(id);
+            if (!tag || seen.has(id)) return;
+            seen.add(id);
+            items.push({ tag });
+          });
+        });
+        return items.sort((a, b) => (a.tag.device_id - b.tag.device_id) || String(a.tag.name).localeCompare(String(b.tag.name), 'zh'));
+      },
+      alarmCount() { return this.alarmList.length; }
     },
     methods: {
       devStatusText(d) {
@@ -117,6 +142,7 @@
       },
       valOf(id) { const v = this.values[id]; return v ? v.v : undefined; },
       quality(id) { const v = this.values[id]; return v ? v.q : 'bad'; },
+      rgba(hex, a) { return rgba(String(hex || '#22d3ee'), a); },
       fmt(v, dec) {
         if (v === null || v === undefined || v === '') return '--';
         if (typeof v === 'boolean') return v ? '运行' : '停止';
@@ -139,6 +165,79 @@
         if (!vals.length) return null;
         if (w.options && w.options.sum) return vals.reduce((a, b) => a + b, 0);
         return vals[0];
+      },
+      /* ---------------- 阈值联动 ---------------- */
+      /* 按顺序匹配第一条命中的规则，命中后返回 {color, blink} */
+      ruleOf(w) {
+        const rules = (w.options && Array.isArray(w.options.rules)) ? w.options.rules : null;
+        if (!rules || !rules.length) return null;
+        const v = this.kpiValue(w);
+        if (v === null || v === undefined || Number.isNaN(Number(v))) return null;
+        const n = Number(v);
+        for (const r of rules) {
+          const t = Number(r.value);
+          if (Number.isNaN(t)) continue;
+          const hit = (r.op === '>=' && n >= t) || (r.op === '>' && n > t) ||
+                      (r.op === '<=' && n <= t) || (r.op === '<' && n < t) ||
+                      (r.op === '==' && n === t);
+          if (hit) return r;
+        }
+        return null;
+      },
+      /* 面板外观：命中规则时给边框和辉光染色，快接近阈值一眼就能看出来 */
+      panelStyle(w) {
+        const base = this.pos(w);
+        if (w.type === 'text') return base;
+        const rule = this.ruleOf(w);
+        if (!rule) return base;
+        return Object.assign(base, {
+          borderColor: this.rgba(rule.color, 0.62),
+          boxShadow: `0 0 0 1px ${this.rgba(rule.color, 0.28)}, 0 0 22px ${this.rgba(rule.color, 0.22)}`
+        });
+      },
+      kpiColor(w) {
+        const rule = this.ruleOf(w);
+        return (rule && rule.color) || (w.options && w.options.color) || '#22d3ee';
+      },
+      /* ---------------- 报警声 ---------------- */
+      armAudio() {
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          this.audioCtx = this.audioCtx || new Ctx();
+          if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
+        } catch (e) { /* 浏览器不允许就先静默 */ }
+      },
+      beep(times) {
+        if (!this.soundOn || !this.audioCtx) return;
+        const ctx = this.audioCtx;
+        const n = Math.max(1, Math.min(3, times || 1));
+        for (let i = 0; i < n; i++) {
+          const t0 = ctx.currentTime + i * 0.26;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(880, t0);
+          osc.frequency.exponentialRampToValueAtTime(660, t0 + 0.16);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.exponentialRampToValueAtTime(0.16, t0 + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
+          osc.connect(gain).connect(ctx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.22);
+        }
+      },
+      toggleSound() {
+        this.soundOn = !this.soundOn;
+        localStorage.setItem('ne_sound', this.soundOn ? '1' : '0');
+        if (this.soundOn) { this.armAudio(); this.beep(1); this.toast('报警声已开启', 'ok'); }
+        else this.toast('报警声已静音', '');
+      },
+      /* 只对「新高报/高报」响，避免每次刷新都叫 */
+      checkAlarms(list) {
+        const fresh = list.filter((a) => ['hihi', 'high'].includes(a.level) && !this.knownAlarms[a.id]);
+        list.forEach((a) => { this.knownAlarms[a.id] = 1; });
+        if (fresh.length) this.beep(fresh.length);
       },
       rowLimit(w) {
         const h = Number(w.px_h) || 130;
@@ -464,6 +563,7 @@
         const min = w.options && w.options.min !== undefined ? w.options.min : 0;
         const max = w.options && w.options.max !== undefined ? w.options.max : 100;
         const unit = (w.options && w.options.unit) || (t ? t.unit : '');
+        const rule = this.ruleOf(w);
         return {
           animationDuration: 500,
           series: [{
@@ -472,7 +572,7 @@
             progress: {
               show: true, width: 9, roundCap: true,
               itemStyle: {
-                color: new echarts.graphic.LinearGradient(0, 0, 1, 1, [
+                color: rule ? rule.color : new echarts.graphic.LinearGradient(0, 0, 1, 1, [
                   { offset: 0, color: '#22d3ee' },
                   { offset: 1, color: '#3b82f6' }
                 ])
@@ -643,6 +743,7 @@
         this.deviceStateApply(snap);
         this.alarms = {};
         Object.values(snap.alarms || {}).forEach((a) => { this.alarms[a.tag_id] = a; });
+        this.checkAlarms(this.alarmList);
         this.connected = true;
       },
 
@@ -669,12 +770,19 @@
 
       resize() {
         this.scale = Math.min(window.innerWidth / DESIGN_W, window.innerHeight / DESIGN_H);
+        const forced = new URLSearchParams(location.search).get('mobile');
+        this.isMobile = forced === '1' ? true
+          : forced === '0' ? false
+          : window.matchMedia('(max-width: 860px)').matches;
       }
     },
     mounted() {
       this.tick();
       this.timer = setInterval(this.tick, 1000);
       window.addEventListener('resize', this.resize);
+      /* 浏览器要求先有一次用户操作才允许出声，这里挂一次性监听解锁音频 */
+      this._unlock = () => { this.armAudio(); window.removeEventListener('pointerdown', this._unlock); };
+      window.addEventListener('pointerdown', this._unlock);
       this._mm = (e) => {
         if (this.screens.length > 1 && e.clientY > window.innerHeight - 140) this.revealPager();
       };

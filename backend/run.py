@@ -64,7 +64,7 @@ def main() -> None:
     port = pick_port(preferred)
     ip = local_ip()
     print("=" * 62)
-    print("  NE 工业数据大屏  v1.2.1")
+    print("  NE 工业数据大屏  v1.3.0")
     print("=" * 62)
     print(f"  大屏地址   http://{ip}:{port}/")
     print(f"  可视化编辑 http://{ip}:{port}/editor")

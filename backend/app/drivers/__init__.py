@@ -16,10 +16,11 @@ from .siemens import SiemensS7Driver                        # noqa: E402
 from .mitsubishi import MitsubishiMcDriver                  # noqa: E402
 from .omron import OmronFinsDriver                          # noqa: E402
 from .opcua import OpcUaDriver                              # noqa: E402
+from .mqtt import MqttDriver                                # noqa: E402
 from .simulator import SimulatorDriver                      # noqa: E402
 
 for _cls in (ModbusTcpDriver, ModbusRtuDriver, SiemensS7Driver, MitsubishiMcDriver,
-             OmronFinsDriver, OpcUaDriver, SimulatorDriver):
+             OmronFinsDriver, OpcUaDriver, MqttDriver, SimulatorDriver):
     register(_cls)
 
 

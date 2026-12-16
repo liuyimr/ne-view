@@ -43,14 +43,14 @@
         <div><b>NE 数据大屏</b><small>ADMIN CONSOLE</small></div>
       </div>
       <nav class="nav">
-        <div v-for="m in menus" :key="m.key" class="nav-item" :class="{ active: view === m.key }" @click="go(m.key)">
+        <div v-for="m in visibleMenus" :key="m.key" class="nav-item" :class="{ active: view === m.key }" @click="go(m.key)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path v-for="(p, i) in m.icon" :key="i" :d="p"></path>
           </svg>{{ m.name }}
         </div>
       </nav>
       <div class="side-foot">
-        <div>v1.2.1 · {{ info.python || '' }}</div>
+        <div>v1.3.0 · {{ info.python || '' }}</div>
         <div>运行 {{ uptimeText }}</div>
       </div>
     </aside>
@@ -62,6 +62,7 @@
           <span class="sub">{{ menuHint }}</span>
         </div>
         <div class="row">
+          <span class="badge info" v-if="roleName" :title="'当前账号角色：' + roleName">{{ roleName }}</span>
           <span class="badge" :class="onlineDevices ? 'on' : 'err'">
             {{ onlineDevices }} / {{ devices.length }} 设备在线
           </span>
@@ -171,6 +172,72 @@
           </div>
         </div>
 
+        <!-- ============ 驱动诊断 ============ -->
+        <div v-if="view === 'diagnostics'">
+          <div class="stat-row">
+            <div class="stat"><div class="k">在线设备</div><div class="v">{{ onlineDevices }}<span class="u">/ {{ devices.length }}</span></div></div>
+            <div class="stat"><div class="k">累计读取</div><div class="v">{{ (diag.summary && diag.summary.reads || 0).toLocaleString() }}<span class="u">次</span></div></div>
+            <div class="stat"><div class="k">累计错误</div><div class="v" :style="{ color: (diag.summary && diag.summary.errors) ? '#fda4af' : '#6ee7b7' }">{{ (diag.summary && diag.summary.errors) || 0 }}<span class="u">次</span></div></div>
+            <div class="stat"><div class="k">数据库体积</div><div class="v">{{ (diag.system && diag.system.db_size_human) || '—' }}</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <h3>采集质量</h3>
+              <div class="row">
+                <span class="hint">每 5 秒自动刷新 · 延迟为一次轮询读完所有点位的耗时</span>
+                <button class="btn sm" @click="loadDiag" :disabled="diagLoading">{{ diagLoading ? '刷新中…' : '刷新' }}</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead>
+                <tr>
+                  <th style="width:200px">设备</th><th style="width:130px">驱动</th><th style="width:100px">状态</th>
+                  <th style="width:90px">读取</th><th style="width:80px">错误</th><th style="width:90px">成功率</th>
+                  <th style="width:100px">平均延迟</th><th style="width:100px">最大延迟</th>
+                  <th style="width:90px">周期</th><th>最近错误</th><th class="right" style="width:150px">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!diagDevices().length"><td colspan="11" class="empty-row">还没有设备</td></tr>
+                <tr v-for="d in diagDevices()" :key="d.id">
+                  <td>{{ d.name }}</td>
+                  <td class="muted">{{ d.driver_name || d.driver }}</td>
+                  <td>
+                    <span class="badge" :class="d.status === 'online' ? 'on' : (d.status === 'disabled' ? 'info' : 'err')">{{ d.status_text }}</span>
+                  </td>
+                  <td class="num">{{ d.reads || 0 }}</td>
+                  <td class="num" :style="{ color: d.errors ? '#fda4af' : '' }">{{ d.errors || 0 }}</td>
+                  <td class="num" :style="{ color: (d.success_rate !== null && d.success_rate !== undefined && d.success_rate < 95) ? '#fda4af' : '#6ee7b7' }">
+                    {{ (d.success_rate === null || d.success_rate === undefined) ? '—' : d.success_rate + '%' }}
+                  </td>
+                  <td class="num muted">{{ d.latency_avg !== null && d.latency_avg !== undefined ? d.latency_avg + ' ms' : '—' }}</td>
+                  <td class="num muted">{{ d.latency_max !== null && d.latency_max !== undefined ? d.latency_max + ' ms' : '—' }}</td>
+                  <td class="num muted">{{ d.poll_interval }} s</td>
+                  <td class="muted" style="font-size:12px">{{ d.last_error || '—' }}</td>
+                  <td class="right">
+                    <button class="btn sm" @click="testDevice(d)">测试</button>
+                    <button class="btn sm" @click="restartDevice(d)">重启驱动</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>运行环境</h3><span class="hint">排查现场问题时把这几个数发给我即可</span></div>
+            <div class="grid3">
+              <div class="field"><label>版本</label><div class="mono">v{{ (diag.system && diag.system.version) || info.version || '1.3.0' }}</div></div>
+              <div class="field"><label>已运行</label><div class="mono">{{ uptimeOf(diag.system && diag.system.uptime) }}</div></div>
+              <div class="field"><label>系统 / Python</label><div class="mono">{{ (diag.system && diag.system.os) || info.os || '—' }} · Python {{ (diag.system && diag.system.python) || info.python || '—' }}</div></div>
+              <div class="field"><label>点位总数</label><div class="mono">{{ (diag.system && diag.system.tags) || tags.length }} 个</div></div>
+              <div class="field"><label>历史数据行</label><div class="mono">{{ ((diag.system && diag.system.history_rows) || 0).toLocaleString() }} 行</div></div>
+              <div class="field"><label>待处理队列</label><div class="mono">{{ (diag.system && diag.system.queue) || 0 }}</div></div>
+            </div>
+            <div class="tip">常见判断：成功率低且最近错误是「超时」→ 查网线 / IP / 端口；延迟持续升高 → 点位太多或采集周期太短，放宽周期或合并连续地址；数据库体积涨得快 → 调大历史记录间隔或减少历史数据保留天数。</div>
+          </div>
+        </div>
+
         <!-- ============ 点位 ============ -->
         <div v-if="view === 'tags'">
           <div class="card">
@@ -223,6 +290,28 @@
 
         <!-- ============ 大屏布局（多屏 + 可视化编辑器入口） ============ -->
         <div v-if="view === 'layout'">
+          <div class="card" v-if="templates.length">
+            <div class="card-hd">
+              <h3>从行业模板新建</h3>
+              <span class="hint">一键生成整屏布局并自动匹配同单位点位，再进编辑器微调，比从空白屏开始快很多</span>
+            </div>
+            <div class="tpl-row">
+              <div v-for="t in templates" :key="t.id" class="tpl-card">
+                <div class="tpl-name">{{ t.name }}</div>
+                <div class="tpl-desc">{{ t.desc }}</div>
+                <div class="tpl-tags">
+                  <span v-for="s in (t.scene || [])" :key="s" class="chip">{{ s }}</span>
+                </div>
+                <div class="tpl-ft">
+                  <span class="muted">{{ t.widgets || 12 }} 个组件</span>
+                  <button class="btn sm primary" :disabled="tplBusy === t.id" @click="useTemplate(t)">
+                    {{ tplBusy === t.id ? '生成中…' : '用这个模板建屏' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-hd">
               <h3>大屏页面</h3>
@@ -424,6 +513,40 @@
           </div>
         </div>
 
+        <!-- ============ 用户管理 ============ -->
+        <div v-if="view === 'users'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>账号与角色</h3>
+              <div class="row">
+                <span class="hint">操作员只能看大屏与写值；工程师可改配置；管理员额外管账号</span>
+                <button class="btn primary" @click="openUser()">+ 新增账号</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead>
+                <tr><th style="width:180px">用户名</th><th style="width:130px">角色</th><th>权限说明</th>
+                <th style="width:170px">创建时间</th><th style="width:170px">最近登录</th><th class="right">操作</th></tr>
+              </thead>
+              <tbody>
+                <tr v-if="!users.length"><td colspan="6" class="empty-row">加载中…</td></tr>
+                <tr v-for="u in users" :key="u.id">
+                  <td>{{ u.username }}<span v-if="u.username === (login.username || '')" class="badge info" style="margin-left:8px">当前</span></td>
+                  <td><span class="badge" :class="u.role === 'admin' ? 'warn' : (u.role === 'engineer' ? 'info' : 'on')">{{ roleText(u.role) }}</span></td>
+                  <td class="muted" style="font-size:12px">{{ roleDesc(u.role) }}</td>
+                  <td class="mono muted">{{ u.created_at ? fmtTime(u.created_at) : '—' }}</td>
+                  <td class="mono muted">{{ u.last_login ? fmtTime(u.last_login) : '从未登录' }}</td>
+                  <td class="right">
+                    <button class="btn sm" @click="openUser(u)">改角色 / 密码</button>
+                    <button class="btn sm danger" @click="removeUser(u)">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="tip">管理员账号至少保留一个；不能删除自己。写值权限对所有角色开放，每次写值都会记入操作审计表。</div>
+          </div>
+        </div>
+
         <!-- ============ 系统设置 ============ -->
         <div v-if="view === 'settings'">
           <div class="card">
@@ -489,7 +612,7 @@
               <h2>NE-View 数据大屏</h2>
               <p>轻量工业数据大屏 · Web 组态 · 免构建部署</p>
               <div class="chips">
-                <span class="chip on">v{{ info.version || '1.2.1' }}</span>
+                <span class="chip on">v{{ info.version || '1.3.0' }}</span>
                 <span class="chip">Apache-2.0</span>
                 <span class="chip">Python {{ info.python || '3.13' }}</span>
                 <span class="chip">{{ info.os || 'Windows' }}</span>
@@ -520,6 +643,7 @@
               <div class="drv"><b>Modbus TCP</b><span>线圈 / 离散输入 / 输入寄存器 / 保持寄存器，支持 float32/64、int16/32、字序调整</span></div>
               <div class="drv"><b>Modbus RTU</b><span>RS-485 / RS-232 串口，站号、波特率、校验位、停止位可配</span></div>
               <div class="drv"><b>OPC UA</b><span>无安全策略端点，按 NodeId 读值；适合对接上位系统</span></div>
+              <div class="drv"><b>MQTT</b><span>MQTT 3.1.1 客户端（纯标准库实现），订阅 topic 取 JSON 字段，支持通配符 + / #、QoS 0/1 与 TLS</span></div>
               <div class="drv"><b>模拟设备</b><span>正弦 / 随机 / 常量 / 计数，没有真机时也能把大屏和编辑器调通</span></div>
             </div>
             <p class="about-tip">驱动是插件式的：新增一种设备＝写一个驱动文件 + 注册一行，不必改采集引擎和前端。</p>
@@ -810,6 +934,32 @@
       <div class="modal-ft">
         <button class="btn" @click="widgetModal = false">取消</button>
         <button class="btn primary" @click="saveWidget">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 账号弹窗 ================= -->
+  <div class="mask" v-if="userModal">
+    <div class="modal">
+      <div class="modal-hd"><h3>{{ editUserId ? '编辑账号' : '新增账号' }}</h3><span class="close" @click="userModal = false">✕</span></div>
+      <div class="field">
+        <label>用户名</label>
+        <input v-model="userForm.username" :disabled="!!editUserId" placeholder="例如：operator1">
+        <div class="tip" v-if="editUserId">用户名不可修改</div>
+      </div>
+      <div class="field">
+        <label>角色</label>
+        <select v-model="userForm.role">
+          <option v-for="r in roles" :key="r.key" :value="r.key">{{ r.name }} — {{ r.desc }}</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>{{ editUserId ? '重置密码（留空则不改）' : '初始密码' }}</label>
+        <input type="password" v-model="userForm.password" placeholder="至少 6 位">
+      </div>
+      <div class="modal-ft">
+        <button class="btn" @click="userModal = false">取消</button>
+        <button class="btn primary" @click="saveUser">保存</button>
       </div>
     </div>
   </div>

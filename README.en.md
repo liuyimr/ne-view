@@ -1,4 +1,4 @@
-# NE-View · Industrial Dashboard
+﻿# NE-View · Industrial Dashboard
 
 <p align="center"><img src="docs/images/logo-banner.png" alt="NEWE" width="380"></p>
 
@@ -15,8 +15,10 @@ A field-ready industrial dashboard: **drag-and-drop HMI editor + multi-screen pa
 Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end — no npm, no build step, no Docker, no database server.
 
 - **Copy and run**: the portable package ships its own Python runtime. Double-click `start.bat` — nothing to install, no internet needed.
-- **Drag and draw**: a real 1920×1080 canvas, drag widgets from the library, resize with 8 handles, snapping guides, undo/redo, multi-screen paging and auto-rotation.
+- **Drag and draw**: a real 1920×1080 canvas, drag widgets from the library, resize with 8 handles, snapping guides, undo/redo, multi-screen paging and auto-rotation — plus layers, groups, locking and multi-select alignment.
+- **Start from a template**: pump station / compressed air / power & energy screens, generated in one click with tags auto-matched by unit and name.
 - **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back).
+- **See problems early**: threshold rules colour or blink a widget, an optional alarm sound, and a phone-friendly portrait view for on-call duty.
 - **No address memorising**: when adding a tag, click the `?` next to the address field to see the address formats for that driver (`40001` / `DB1.DBD0` / `D100` / `ns=2;s=...`), pick one and it is filled in — with the usual field pitfalls listed.
 
 ![Dashboard](docs/images/大屏.png)
@@ -27,7 +29,7 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 
 ### Option A — portable package (recommended, zero dependencies)
 
-1. Download `ne-view-v1.2.1-win64.zip` from [Releases](../../releases/latest) (~26 MB, Python runtime included).
+1. Download `ne-view-v1.3.0-win64.zip` from [Releases](../../releases/latest) (~26 MB, Python runtime included).
 2. Extract the **whole folder** anywhere.
 3. Double-click `start.bat`, then open `http://127.0.0.1:8000/`.
 
@@ -65,8 +67,14 @@ python backend/run.py 8000
 
 - **Widget library**: value card, trend chart, gauge, donut, bar chart, data table, status lamp, alarm list, control widget, text heading.
 - **Editor**: pixel positioning, 6px snapping, alignment guides, 8-way resize, arrow-key nudge, `Ctrl+D` duplicate, `Ctrl+Z/Y` undo/redo, `Ctrl+S` save, one-click preview.
+- **Layers & groups**: layer list with hide / lock / reorder, `Ctrl`-click to multi-select, `Ctrl+G` to group, six-way align and distribute.
+- **Threshold rules**: `>=` `>` `<=` `<` `==` per widget, recolour or blink on hit, one-click presets (high / warning / low).
 - **Multi-screen**: create / duplicate / rename / delete, bottom pager bar, `←` `→` / `PageUp` `PageDown` paging, `Home` `End`, per-screen carousel interval.
-- **Alarms**: four thresholds (HH / H / L / LL), live alarm bar, searchable history.
+- **Templates**: pump station, air compressor, power & energy — 12 widgets each, tags matched by unit + keyword, unmatched slots left empty.
+- **Alarms**: four thresholds (HH / H / L / LL), live alarm bar, searchable history, optional alarm sound on the dashboard.
+- **Mobile**: the same URL switches to a portrait list view on phones (`?mobile=1` to force), with write and alarm access.
+- **Roles**: admin / engineer / operator, enforced in both menu and API; configuration needs engineer+, user management is admin-only.
+- **Diagnostics**: per-device reads, errors, success rate, average/max latency, last error and database size, with a one-click driver restart.
 - **History**: sampled into SQLite, trend playback in admin, auto-purge by age (180 days default), single-file database.
 - **Write + audit**: login on the dashboard, write is read back immediately, both success and failure are logged, CSV export.
 - **Ops**: JSON config export/import, driver self-test (`backend/selftest.py`), autostart scripts, whole-folder migration.
@@ -81,6 +89,7 @@ python backend/run.py 8000
 | Modbus TCP | PLCs, meters, VFDs, gateways (502) | `40001` `30001` `00001` `HR10` |
 | Modbus RTU | RS-485 / RS-232 devices (USB adapters fine) | same as above |
 | OPC UA | PLCs with OPC UA, CODESYS, BMS gateways | `ns=2;s=Channel1.Device1.Temp` |
+| MQTT | IoT gateways, sensors, your own broker (3.1.1, stdlib only) | `plant/line1/temp` `plant/line1/data\|json:temp` `plant/+/temp` |
 | Simulator | Commission the UI without hardware | `sine(68,14,120)` `const(1)` `bool(0.85)` |
 
 Drivers are **plugins**: add one module under `backend/app/drivers/` plus one registration line — the engine, admin forms and front end stay untouched.
@@ -104,6 +113,10 @@ cd backend
 | Move / snap | Drag; nearby widgets snap with cyan guides |
 | Resize | Drag any of the 8 handles |
 | Nudge | Arrow keys 1px, `Shift` + arrows 10px |
+| Multi-select | `Ctrl` / `Shift` + click; clicking a grouped widget selects the whole group |
+| Group | `Ctrl+G` to group, `Ctrl+Shift+G` to ungroup |
+| Lock / hide | `Ctrl+L` locks against accidental drags; the eye icon hides it on the dashboard (still editable, shown translucent) |
+| Align / distribute | With several selected: left/centre/right, top/middle/bottom, horizontal/vertical distribute |
 | Duplicate / delete | `Ctrl+D` / `Delete` |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` (80 steps) |
 | Save / preview | `Ctrl+S`; *Preview* opens the real screen in a new window |
@@ -125,6 +138,16 @@ The audit table (*Admin → Operation log*) stores login success/failure, write 
 ![Audit log](docs/images/后台-操作日志.png)
 
 > `POST /api/tags/{id}/write` requires a token and a writable tag. Polling and writing use separate connections, so a write never breaks the trend.
+
+### Roles
+
+| Role | Allowed | Notes |
+| --- | --- | --- |
+| admin | everything + user management | at least one must remain; you cannot delete yourself |
+| engineer | devices / tags / screens / settings, restart drivers, write | the usual commissioning account |
+| operator | view dashboard, alarms, history, write | menus and APIs both restricted, configuration is blocked |
+
+*Admin → Users* lets you add accounts, change roles and reset passwords. Menus are hidden by role **and** the API checks again (`403`), so it is not just a UI curtain. Change `admin/admin123` before going live.
 
 ## 6. Layout
 
@@ -177,7 +200,7 @@ Port: `start.bat 8080`. Environment variables (all optional):
 Released under the **Apache License 2.0** — free for commercial use, keep the copyright and license notices. The names "NE", "新易科技" and "NEWE" and the logo are **not** covered by the license.
 Third-party licenses: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Security boundaries: [SECURITY.md](SECURITY.md).
 
-> **Industrial warning**: this software is provided "as is", without warranty. A write changes real equipment state — verify interlocks, e-stops and permissions before going live. No TLS and no per-tag authorisation by default; **do not expose it to the public internet**.
+> **Industrial warning**: this software is provided "as is", without warranty. A write changes real equipment state — verify interlocks, e-stops and permissions before going live. Built-in roles are coarse (who may configure, who may write), HTTPS is not enabled by default; **do not expose it to the public internet** — put Nginx or another TLS terminator in front if you need it.
 
 ---
 

@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS widgets (
     px_x INTEGER DEFAULT 0, px_y INTEGER DEFAULT 0,
     px_w INTEGER DEFAULT 0, px_h INTEGER DEFAULT 0,
     z INTEGER DEFAULT 0,
+    locked INTEGER DEFAULT 0,
+    hidden INTEGER DEFAULT 0,
+    group_id TEXT DEFAULT '',
     sort INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_widgets_screen ON widgets(screen_id);

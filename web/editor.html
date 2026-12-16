@@ -27,6 +27,7 @@
         <button @click="fitZoom" title="适应窗口">适应</button>
         <button @click="zoomStep(-1)">−</button><b>{{ Math.round(zoom * 100) }}%</b><button @click="zoomStep(1)">＋</button>
       </span>
+      <button class="ghost" @click="openTemplates" title="从行业模板新建一屏">模板</button>
       <button class="ghost" @click="preview" title="新窗口打开大屏预览">预览</button>
       <button class="primary" :class="{ dirty: dirty }" :disabled="saving" @click="save">
         {{ saving ? '保存中…' : (dirty ? '保存 *' : '已保存') }}
@@ -64,8 +65,8 @@
           </div>
 
           <div v-for="w in widgets" :key="w.id" class="w"
-               :class="{ sel: w.id === selId }" :style="wStyle(w)"
-               @mousedown.stop="startMove($event, w)" @click.stop="select(w)">
+               :class="{ sel: isSelected(w.id), primary: w.id === selId, hid: w.hidden, locked: w.locked }" :style="wStyle(w)"
+               @mousedown.stop="startMove($event, w)" @click.stop="select(w, $event)">
             <div class="w-inner">
               <!-- 类型骨架预览 -->
               <div v-if="w.type === 'kpi'" class="w-ph ph-kpi">88.8</div>
@@ -101,11 +102,16 @@
 
               <div class="w-meta">
                 <b>{{ w.title || typeName(w.type) }}</b>
-                <span v-if="w.tags && w.tags.length">{{ w.tags.length }} 点位</span>
+                <span v-if="w.hidden">已隐藏</span>
+                <span v-else-if="w.locked">已锁定</span>
+                <span v-else-if="w.group_id">组合</span>
+                <span v-else-if="w.tags && w.tags.length">{{ w.tags.length }} 点位</span>
               </div>
             </div>
 
-            <div v-if="w.id === selId" class="handles">
+            <span v-if="w.locked" class="w-badge" title="已锁定，图层面板可解锁">🔒</span>
+
+            <div v-if="w.id === selId && !w.locked" class="handles">
               <i v-for="h in HANDLES" :key="h" :class="'h-' + h" @mousedown.stop="startResize($event, w, h)"></i>
             </div>
           </div>
@@ -122,6 +128,31 @@
 
     <!-- 属性 -->
     <aside class="props">
+      <div class="sec">
+        <div class="sec-t" style="cursor:pointer" @click="layersOpen = !layersOpen">
+          <span>图层 {{ layersOpen ? '▾' : '▸' }}</span><span>{{ widgets.length }} 个</span>
+        </div>
+        <div v-show="layersOpen">
+          <div class="layers">
+            <div v-for="w in layerList" :key="w.id" class="layer"
+                 :class="{ on: isSelected(w.id), hid: w.hidden }" @click="select(w, $event)"
+                 :title="'点击选中；Ctrl+点击多选'">
+              <span class="ly-ico">{{ w.type === 'text' ? 'T' : w.type === 'alarms' ? '⚠' : w.type === 'status' ? '⬡' : '▣' }}</span>
+              <span class="ly-name">{{ w.title || typeName(w.type) }}</span>
+              <span v-if="w.group_id" class="ly-g">组</span>
+              <button class="ly-b" :class="{ off: w.hidden }" @click.stop="toggleHidden(w)"
+                      :title="w.hidden ? '显示' : '隐藏'">{{ w.hidden ? '◌' : '◉' }}</button>
+              <button class="ly-b" :class="{ off: w.locked }" @click.stop="toggleLock(w)"
+                      :title="w.locked ? '解锁' : '锁定'">{{ w.locked ? '🔒' : '🔓' }}</button>
+              <button class="ly-b" @click.stop="moveLayer(w, -1)" title="上移一层">↑</button>
+              <button class="ly-b" @click.stop="moveLayer(w, 1)" title="下移一层">↓</button>
+            </div>
+            <div v-if="!widgets.length" class="hint">这一屏还没有组件</div>
+          </div>
+          <div class="hint">列表顶部 = 画面最上层。隐藏的组件大屏不显示，编辑器里半透明保留。</div>
+        </div>
+      </div>
+
       <div class="sec">
         <div class="sec-t"><span>当前屏幕</span><span>{{ widgets.length }} 个组件</span></div>
         <div class="row"><label>名称</label><input type="text" v-model="screen.name" @focus="snap" placeholder="页面标签名"></div>
@@ -152,11 +183,31 @@
           <div class="row" style="margin:0"><label>高</label><input type="number" min="48" v-model.number="sel.px_h" @focus="snap"></div>
         </div>
 
+        <div v-if="isMulti" class="multi">
+          <div class="multi-hd"><b>{{ selIds.length }} 个组件已选</b><span>Ctrl / Shift + 点击可增减</span></div>
+          <div class="btn-row">
+            <button @click="groupSelected">组合</button>
+            <button @click="ungroupSelected">取消组合</button>
+            <button @click="align('left')">左对齐</button>
+            <button @click="align('hcenter')">水平居中</button>
+            <button @click="align('right')">右对齐</button>
+            <button @click="align('top')">顶对齐</button>
+            <button @click="align('vcenter')">垂直居中</button>
+            <button @click="align('bottom')">底对齐</button>
+            <button @click="distribute('x')">水平分布</button>
+            <button @click="distribute('y')">垂直分布</button>
+            <button @click="lockSelected(true)">全部锁定</button>
+            <button @click="lockSelected(false)">全部解锁</button>
+          </div>
+        </div>
+
         <div class="btn-row">
           <button @click="bringForward">上移一层</button>
           <button @click="sendBackward">下移一层</button>
           <button @click="duplicateWidget">复制</button>
           <button @click="centerH">水平居中</button>
+          <button @click="toggleLock(sel)">{{ sel.locked ? '解锁' : '锁定' }}</button>
+          <button @click="toggleHidden(sel)">{{ sel.hidden ? '显示' : '隐藏' }}</button>
           <button class="danger" @click="removeWidget">删除</button>
         </div>
 
@@ -211,6 +262,31 @@
           </div>
           <div class="hint">{{ sel.type === 'control' ? '控制组件只显示“允许写入”的点位，BOOL 点位显示为开关。' : '同一个组件里点位过多会挤，建议控制在 6 个以内。' }}</div>
         </template>
+
+        <!-- 阈值联动 -->
+        <template v-if="needsTags(sel.type)">
+          <div class="sec-t" style="margin-top:14px">
+            <span>阈值联动</span><span>按数值变色</span>
+          </div>
+          <div class="hint">按顺序匹配，第一条命中的生效。数字卡片改数值颜色，仪表盘改进度色，其它组件给边框加了同样的色。</div>
+          <div class="rule" v-for="(r, i) in rulesOf(sel)" :key="i">
+            <select v-model="r.op">
+              <option value=">=">&ge;</option>
+              <option value=">">&gt;</option>
+              <option value="<=">&le;</option>
+              <option value="<">&lt;</option>
+              <option value="==">等于</option>
+            </select>
+            <input type="number" v-model.number="r.value" class="rule-v">
+            <input type="color" v-model="r.color" class="rule-c">
+            <label class="rule-b"><input type="checkbox" v-model="r.blink">闪</label>
+            <button class="rule-x" @click="removeRule(i)" title="删除这条规则">×</button>
+          </div>
+          <div class="btn-row">
+            <button @click="addRule">+ 规则</button>
+            <button @click="applyPreset">套用高/中/低</button>
+          </div>
+        </template>
       </div>
 
       <div class="sec" v-else>
@@ -237,6 +313,26 @@
         <button @click="location.href='/admin'">去后台</button>
         <button class="go" @click="doLogin">登录</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 行业模板 -->
+  <div v-if="tplModal" class="mask">
+    <div class="dlg tpl-dlg">
+      <div class="dlg-hd">从行业模板新建一屏</div>
+      <div class="dlg-bd">
+        <div class="tpl" v-for="t in templates" :key="t.id">
+          <div class="tpl-hd"><b>{{ t.name }}</b><span>{{ t.widgets }} 个组件</span></div>
+          <p>{{ t.desc }}</p>
+          <div class="tpl-tags"><span v-for="s in t.scene" :key="s">{{ s }}</span></div>
+          <button class="go" :disabled="!!tplBusy" @click="useTemplate(t)">
+            {{ tplBusy === t.id ? '生成中…' : '用这个模板建屏' }}
+          </button>
+        </div>
+        <div v-if="!templates.length" class="hint">模板加载中…</div>
+        <div class="hint">模板只带画面结构：点位按「单位 + 名称关键词」自动匹配，匹配不到的组件留空，绑一次就能用。</div>
+      </div>
+      <div class="dlg-ft"><button @click="tplModal = false">关闭</button></div>
     </div>
   </div>
 

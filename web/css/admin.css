@@ -351,3 +351,17 @@ table.data td.nowrap { white-space:nowrap; overflow:hidden; text-overflow:ellips
 .kv b { font-weight:500; color:#cfe4f7; }
 .kv a { color:#38bdf8; }
 
+
+/* ===== 行业模板卡片 ===== */
+.tpl-row { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
+.tpl-card {
+  display:flex; flex-direction:column; gap:8px; padding:14px 16px; border-radius:12px;
+  background:linear-gradient(160deg, rgba(12,26,44,.9), rgba(8,17,30,.9));
+  border:1px solid rgba(56,189,248,.14); transition:border-color .15s, transform .15s;
+}
+.tpl-card:hover { border-color:rgba(34,211,238,.42); transform:translateY(-1px); }
+.tpl-name { font-size:14px; font-weight:600; color:#eafcff; }
+.tpl-desc { font-size:12px; color:#7e9cbb; line-height:1.75; min-height:42px; }
+.tpl-tags { display:flex; flex-wrap:wrap; gap:6px; }
+.tpl-ft { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:2px; }
+.tpl-ft .muted { font-size:11.5px; }

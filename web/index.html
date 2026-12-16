@@ -161,11 +161,83 @@
   .pager button:hover { color:#bfe9ff; background:rgba(56,189,248,.1); }
   .pager button.on { color:#04121f; font-weight:600; background:linear-gradient(135deg,#67e8f9,#38bdf8);
     box-shadow:0 3px 10px rgba(56,189,248,.3); }
+/* ---------- 阈值闪烁 ---------- */
+  .blink { animation: neBlink 1.3s ease-in-out infinite; }
+  @keyframes neBlink { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.45); } }
+
+  /* ---------- 提示条改为视口固定（桌面/手机共用） ---------- */
+  .toasts { position: fixed; }
+
+  /* ---------- 手机竖屏视图 ---------- */
+  .mob {
+    position: relative; z-index: 2; min-height: 100vh; padding: 0 0 68px;
+    background:
+      radial-gradient(600px 320px at 10% -6%, rgba(34,211,238,.16), transparent 62%),
+      radial-gradient(520px 340px at 94% 0%, rgba(59,130,246,.16), transparent 62%),
+      linear-gradient(180deg, #050b17, #04070f);
+  }
+  .mob-hd { display: flex; align-items: center; gap: 10px; padding: 14px 14px 10px; }
+  .mob-plate { width: 40px; height: 40px; border-radius: 9px; }
+  .mob-plate img { width: 100%; height: 100%; object-fit: contain; }
+  .mob-plate b { font-size: 14px; }
+  .mob-tt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .mob-tt b { font-size: 15px; color: #eafcff; letter-spacing: .5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mob-tt span { font-size: 11px; color: #6f8bad; font-family: var(--num-font); }
+  .mob-ico {
+    height: 30px; min-width: 34px; padding: 0 8px; border-radius: 8px; font-size: 12px; font-family: inherit;
+    color: #bfe9ff; background: rgba(56,189,248,.08); border: 1px solid rgba(56,189,248,.22);
+  }
+  .mob-screens { display: flex; gap: 6px; overflow-x: auto; padding: 0 14px 8px; }
+  .mob-screens button {
+    flex: none; height: 28px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-family: inherit;
+    color: #8fb0d4; background: rgba(8,20,36,.8); border: 1px solid rgba(56,189,248,.18);
+  }
+  .mob-screens button.on { color: #04121f; font-weight: 600; background: linear-gradient(135deg,#67e8f9,#38bdf8); border-color: transparent; }
+  .mob-alarm {
+    margin: 0 14px 10px; padding: 9px 12px; border-radius: 9px; display: flex; justify-content: space-between;
+    font-size: 12.5px; color: #fecdd3; background: rgba(244,63,94,.1); border: 1px solid rgba(244,63,94,.35);
+  }
+  .mob-alarm em { font-style: normal; color: #fda4af; }
+  .mob-sec { margin: 0 10px; border-radius: 12px; background: rgba(10,22,38,.72); border: 1px solid rgba(56,189,248,.14); overflow: hidden; }
+  .mob-sec-hd { display: flex; justify-content: space-between; align-items: baseline; padding: 11px 13px; border-bottom: 1px solid rgba(56,189,248,.1); }
+  .mob-sec-hd b { font-size: 13px; color: #eafcff; }
+  .mob-sec-hd span { font-size: 11px; color: #6f8bad; }
+  .mob-row { display: flex; align-items: center; gap: 10px; padding: 10px 13px; border-bottom: 1px dashed rgba(56,189,248,.08); }
+  .mob-row:last-child { border-bottom: none; }
+  .mr-l { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .mr-l b { font-size: 13px; color: #dbeafe; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mr-l em { font-size: 10px; color: #5f7d9e; font-style: normal; }
+  .mr-v { font-family: var(--num-font); font-size: 19px; color: #eafcff; text-align: right; white-space: nowrap; }
+  .mr-v span { font-size: 10px; color: #5f7d9e; margin-left: 3px; }
+  .mr-v.bad { color: #f87171; }
+  .mob-w { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-family: inherit;
+    color: #bfe9ff; background: rgba(56,189,248,.14); border: 1px solid rgba(56,189,248,.3); }
+  .mob-empty { padding: 18px 13px; font-size: 12px; color: #6f8bad; }
+  .mob-empty.ok { color: #5eead4; }
+  .mob-al { display: flex; gap: 9px; padding: 10px 13px; border-bottom: 1px dashed rgba(56,189,248,.08); }
+  .mob-al .lv { flex: none; height: 19px; padding: 0 6px; border-radius: 4px; font-size: 10px; line-height: 19px;
+    color: #2b0510; background: #f43f5e; font-weight: 700; }
+  .mob-al.low .lv, .mob-al.lolo .lv { background: #3b82f6; color: #04121f; }
+  .al-m { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .al-m b { font-size: 12.5px; color: #dbeafe; font-weight: 500; }
+  .al-m em { font-style: normal; font-size: 10.5px; color: #5f7d9e; font-family: var(--num-font); }
+  .mob-tabs {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: 1fr 1fr;
+    background: rgba(6,16,30,.96); border-top: 1px solid rgba(56,189,248,.18); backdrop-filter: blur(10px);
+  }
+  .mob-tabs button { height: 52px; font-size: 12.5px; font-family: inherit; color: #7d97b8; background: transparent; border: none; }
+  .mob-tabs button.on { color: #67e8f9; }
+  .mob-ft { padding: 16px; text-align: center; font-size: 10.5px; color: #40566e; }
+
+  @media (max-width: 860px) {
+    .dlg { width: calc(100vw - 28px); }
+    .toasts { bottom: 70px; }
+  }
 </style>
 </head>
 <body>
 <div id="app" v-cloak>
-  <div class="stage" :style="{ transform: `translate(-50%, -50%) scale(${scale})` }">
+  <div v-if="!isMobile" class="stage" :style="{ transform: `translate(-50%, -50%) scale(${scale})` }">
 
     <header class="hd">
       <div class="hd-left">
@@ -185,6 +257,11 @@
       </div>
 
       <div class="hd-right">
+        <button class="auth-chip" :class="{ on: alarmCount > 0 }" @click="toggleSound"
+                :title="soundOn ? '报警声已开，点击静音' : '已静音，点击开启报警声'">
+          <span>{{ soundOn ? '🔊' : '🔇' }}</span>
+          <span v-if="alarmCount">报警 {{ alarmCount }}</span>
+        </button>
         <button class="auth-chip" :class="{ on: !!authToken }" @click="authToken ? logout() : openLogin()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="4" y="10" width="16" height="10" rx="2"></rect>
@@ -201,7 +278,9 @@
     </header>
 
     <main class="grid">
-      <section v-for="w in widgets" :key="w.id" class="panel" :class="{ 'no-frame': w.type === 'text' }" :style="pos(w)"
+      <section v-for="w in visibleWidgets" :key="w.id" class="panel"
+               :class="{ 'no-frame': w.type === 'text', blink: ruleOf(w) && ruleOf(w).blink }"
+               :style="panelStyle(w)"
                :data-writable="writableTagOf(w) ? '1' : '0'"
                @click="writableTagOf(w) && askWrite(writableTagOf(w))">
 
@@ -213,9 +292,10 @@
 
         <!-- 数字卡片 -->
         <div v-else-if="w.type === 'kpi'" class="panel-bd kpi-body">
-          <span class="kpi-accent" :style="{ background: w.options.color || '#22d3ee', boxShadow: '0 0 14px ' + (w.options.color || '#22d3ee') }"></span>
+          <span class="kpi-accent" :style="{ background: kpiColor(w), boxShadow: '0 0 14px ' + kpiColor(w) }"></span>
           <div class="kpi-label">{{ w.title }}<span>{{ w.subtitle }}</span></div>
-          <div class="kpi-value" :class="{ alarm: isAlarmCard(w) && kpiValue(w) > 0 }" :style="kpiStyle(w)">
+          <div class="kpi-value" :class="{ alarm: isAlarmCard(w) && kpiValue(w) > 0 }"
+               :style="Object.assign({ color: kpiColor(w) }, kpiStyle(w))">
             <span>{{ fmt(kpiValue(w), w.options.decimals ?? 0) }}</span>
             <em>{{ w.options.unit || '' }}</em>
           </div>
@@ -304,6 +384,67 @@
     </nav>
 
     <div v-if="!widgets.length" class="loading">正在加载大屏配置…</div>
+  </div>
+
+  <!-- ================= 手机竖屏视图 ================= -->
+  <div v-else class="mob">
+    <header class="mob-hd">
+      <span class="brand-plate mob-plate"><b v-if="!logoOk">NE</b><img v-else src="/img/logo.png" alt="NEWE" @error="logoOk = false"></span>
+      <div class="mob-tt">
+        <b>{{ title }}</b>
+        <span>{{ dateText }} {{ clock }} · {{ connected ? '实时' : '重连中' }}</span>
+      </div>
+      <button class="mob-ico" @click="toggleSound" :title="soundOn ? '静音' : '开启报警声'">{{ soundOn ? '🔊' : '🔇' }}</button>
+      <button class="mob-ico" @click="authToken ? logout() : openLogin()">{{ authToken ? '退出' : '登录' }}</button>
+    </header>
+
+    <div class="mob-screens" v-if="screens.length > 1">
+      <button v-for="s in screens" :key="s.id" :class="{ on: s.id === screenId }" @click="loadScreen(s.id)">
+        {{ screenLabel(s) }}
+      </button>
+    </div>
+
+    <div class="mob-alarm" v-if="alarmCount" @click="mobTab = 'alarms'">
+      <span>⚠ {{ alarmCount }} 条活动报警</span><em>查看 ›</em>
+    </div>
+
+    <section class="mob-sec">
+      <div class="mob-sec-hd">
+        <b>{{ mobTab === 'data' ? '实时数据' : '活动报警' }}</b>
+        <span v-if="mobTab === 'data'">{{ mobItems.length }} 个点位</span>
+        <span v-else>按等级排序</span>
+      </div>
+
+      <template v-if="mobTab === 'data'">
+        <div v-if="!mobItems.length" class="mob-empty">这一屏没有绑定点位，先在编辑器里拖组件、绑点位。</div>
+        <div v-for="it in mobItems" :key="it.tag.id" class="mob-row">
+          <div class="mr-l">
+            <b>{{ it.tag.name }}</b>
+            <em>{{ deviceName(it.tag.device_id) }} · {{ it.tag.address }}</em>
+          </div>
+          <div class="mr-v" :class="{ bad: quality(it.tag.id) !== 'good' }">
+            {{ fmt(valOf(it.tag.id), it.tag.decimals ?? 1) }}<span>{{ it.tag.unit }}</span>
+          </div>
+          <button v-if="it.tag.writable" class="mob-w" @click="askWrite(it.tag)">写</button>
+        </div>
+      </template>
+
+      <template v-else>
+        <div v-if="!alarmList.length" class="mob-empty ok">✓ 当前没有活动报警</div>
+        <div v-for="a in alarmList" :key="a.id" class="mob-al" :class="a.level">
+          <span class="lv">{{ levelText(a.level) }}</span>
+          <div class="al-m"><b>{{ a.message }}</b><em>{{ hhmmss(a.ts) }}</em></div>
+        </div>
+      </template>
+    </section>
+
+    <nav class="mob-tabs">
+      <button :class="{ on: mobTab === 'data' }" @click="mobTab = 'data'">实时数据</button>
+      <button :class="{ on: mobTab === 'alarms' }" @click="mobTab = 'alarms'">报警 {{ alarmCount || '' }}</button>
+    </nav>
+
+    <footer class="mob-ft">NE-View · 手机只读视图，写值同样走审计</footer>
+  </div>
 
     <!-- 操作登录 -->
     <div v-if="showLogin" class="mk" @click.self="showLogin = false">

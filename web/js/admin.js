@@ -66,11 +66,13 @@
         menus: [
           { key: 'overview', name: '运行概览', icon: ['M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z'] },
           { key: 'devices', name: '设备管理', icon: ['M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3', 'M7 7h10v10H7z'] },
+          { key: 'diagnostics', name: '驱动诊断', icon: ['M3 12h3l2-6 3 12 2.5-7 2 4H21'] },
           { key: 'tags', name: '点位管理', icon: ['M4 7h16M4 12h16M4 17h16', 'M8 5v4M15 10v4M11 15v4'] },
           { key: 'layout', name: '大屏布局', icon: ['M4 4h16v16H4z', 'M4 10h16', 'M10 10v10'] },
           { key: 'alarms', name: '报警记录', icon: ['M18 8a6 6 0 1 0-12 0c0 6-2 7-2 8h16c0-1-2-2-2-8', 'M10 20a2 2 0 0 0 4 0'] },
           { key: 'oplogs', name: '操作日志', icon: ['M5 3h9l5 5v13H5z', 'M14 3v5h5', 'M8 13h8M8 17h5'] },
           { key: 'history', name: '历史曲线', icon: ['M4 4v16h16', 'M7 15l3.5-4.5 3 2.5L20 7'] },
+          { key: 'users', name: '用户管理', icon: ['M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1', 'M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7', 'M20 20v-1a4 4 0 0 0-3-3.87', 'M15 4.13a4 4 0 0 1 0 7.75'] },
           { key: 'settings', name: '系统设置', icon: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.63.7 1.09 1.35 1.09H21a2 2 0 1 1 0 4h-.09c-.65 0-1.21.46-1.35 1.09z'] },
           { key: 'about', name: '关于', icon: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 11v5M12 8h.01'] }
         ],
@@ -90,22 +92,40 @@
         widgetModal: false, editWidgetId: null,
         widgetForm: { title: '', subtitle: '', type: 'kpi', tags: [], options: {}, x1: 1, y1: 1, w: 3, h: 1 },
         pwd: { old_password: '', new_password: '', confirm: '' },
+        me: { role: '', role_name: '', can_config: false, can_admin: false },
+        diag: { devices: [], system: {} }, diagLoading: false,
+        users: [], roles: [], userModal: false, editUserId: null,
+        userForm: { username: '', password: '', role: 'operator' },
+        templates: [], tplBusy: '',
         histTag: null, histHours: 1, histStats: {}, histChart: null,
         toasts: [], testingAll: false,
         typeOptions: TYPE_OPTIONS, widgetTypes: WIDGET_TYPES
       };
     },
     computed: {
+      /* 按角色过滤菜单：操作员只看概览/报警/历史，改不了配置 */
+      visibleMenus() {
+        const role = this.me.role || 'admin';
+        const allow = {
+          admin: ['overview', 'devices', 'diagnostics', 'tags', 'layout', 'alarms', 'oplogs', 'history', 'users', 'settings', 'about'],
+          engineer: ['overview', 'devices', 'diagnostics', 'tags', 'layout', 'alarms', 'oplogs', 'history', 'settings', 'about'],
+          operator: ['overview', 'alarms', 'history', 'about']
+        }[role] || [];
+        return this.menus.filter((m) => allow.includes(m.key));
+      },
+      roleName() { return this.me.role_name || ''; },
       currentMenu() { return this.menus.find((m) => m.key === this.view) || this.menus[0]; },
       menuHint() {
         return {
           overview: '设备与报警一览',
           devices: '连接现场控制器',
+          diagnostics: '采集质量、延迟与最近错误',
           tags: '配置采集点位与报警阈值',
           layout: '拖拽式组件编排',
           alarms: '实时与历史报警',
           oplogs: '写值与登录留痕，可导出',
           history: '趋势回溯',
+          users: '账号与角色权限',
           settings: '标题、数据、备份',
           about: '版本、开源许可与联系方式'
         }[this.view] || '';
@@ -174,7 +194,7 @@
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       },
       copyVersion() {
-        const text = `NE-View v${this.info.version || '1.2.1'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
+        const text = `NE-View v${this.info.version || '1.3.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
         const done = () => this.toast('版本信息已复制，反馈问题时请附上', 'ok');
         if (navigator.clipboard && window.isSecureContext) {
           navigator.clipboard.writeText(text).then(done).catch(() => this.toast(text));
@@ -275,13 +295,19 @@
         }
         if (view === 'alarms') this.loadAlarms();
         if (view === 'oplogs') this.loadLogs(1);
-        if (view === 'layout') { this.loadScreens().catch(() => {}); }
+        if (view === 'diagnostics') this.loadDiag();
+        if (view === 'users') this.loadUsers();
+        if (view === 'layout') { this.loadScreens().catch(() => {}); this.loadTemplates().catch(() => {}); }
       },
 
       /* ---------------- 数据加载 ---------------- */
       async loadAll() {
         try {
+          await this.loadMe();
           await Promise.all([this.loadDevices(), this.loadTags(), this.loadScreens(), this.loadScreen(), this.loadSettings(), this.loadInfo()]);
+          if (!this.visibleMenus.some((m) => m.key === this.view)) {
+            this.view = this.visibleMenus[0] ? this.visibleMenus[0].key : 'overview';
+          }
           if (!this.screen.title) this.screen.title = this.settings.site_title || '';
           if (!this.screen.subtitle) this.screen.subtitle = this.settings.site_subtitle || '';
           if (!this.tagDeviceId && this.devices.length) this.tagDeviceId = this.devices[0].id;
@@ -292,6 +318,129 @@
           this.toast(e.message, 'err');
         }
       },
+      async loadMe() {
+        try {
+          const me = await api.get('/me');
+          this.me = {
+            role: me.role || 'admin', role_name: me.role_name || '',
+            can_config: !!me.can_config, can_admin: !!me.can_admin
+          };
+        } catch (e) { /* 老版本后端无此接口时按管理员处理 */ }
+      },
+      /* ---------------- 驱动诊断 ---------------- */
+      async loadDiag() {
+        this.diagLoading = true;
+        try {
+          this.diag = await api.get('/diagnostics');
+        } catch (e) {
+          this.toast(e.message, 'err');
+        } finally {
+          this.diagLoading = false;
+        }
+      },
+      async restartDevice(d) {
+        try {
+          await api.post('/devices/' + d.id + '/restart', {});
+          this.toast('已重启「' + (d.name || d.device_name) + '」驱动', 'ok');
+          await this.loadDiag();
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      diagDevices() {
+        const list = (this.diag && this.diag.devices) || [];
+        return list.map((d) => Object.assign({}, d, {
+          status_text: { online: '在线', offline: '离线', error: '通讯异常', disabled: '已停用' }[d.status] || d.status || '未知'
+        }));
+      },
+      fmtBytes(n) {
+        const b = Number(n) || 0;
+        if (b > 1024 * 1024 * 1024) return (b / 1073741824).toFixed(2) + ' GB';
+        if (b > 1024 * 1024) return (b / 1048576).toFixed(1) + ' MB';
+        if (b > 1024) return (b / 1024).toFixed(0) + ' KB';
+        return b + ' B';
+      },
+      uptimeOf(sec) {
+        const s = Number(sec) || 0;
+        const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+        if (d) return `${d} 天 ${h} 小时`;
+        if (h) return `${h} 小时 ${m} 分`;
+        return `${m} 分钟`;
+      },
+
+      /* ---------------- 用户管理 ---------------- */
+      async loadUsers() {
+        try {
+          const res = await api.get('/users');
+          this.users = res.users || [];
+          this.roles = res.roles || [];
+        } catch (e) {
+          this.toast(e.message, 'err');
+        }
+      },
+      roleText(k) {
+        const r = (this.roles || []).find((x) => x.key === k);
+        return r ? r.name : k;
+      },
+      roleDesc(k) {
+        const r = (this.roles || []).find((x) => x.key === k);
+        return r ? r.desc : '';
+      },
+      openUser(u) {
+        if (u) {
+          this.editUserId = u.id;
+          this.userForm = { username: u.username, password: '', role: u.role };
+        } else {
+          this.editUserId = null;
+          this.userForm = { username: '', password: '', role: 'operator' };
+        }
+        this.userModal = true;
+      },
+      async saveUser() {
+        const f = this.userForm;
+        if (!f.username.trim()) return this.toast('请填写用户名', 'err');
+        if (!this.editUserId && (!f.password || f.password.length < 6)) return this.toast('新用户密码至少 6 位', 'err');
+        if (this.editUserId && f.password && f.password.length < 6) return this.toast('新密码至少 6 位', 'err');
+        try {
+          if (this.editUserId) {
+            const body = { role: f.role };
+            if (f.password) body.password = f.password;
+            await api.put('/users/' + this.editUserId, body);
+          } else {
+            await api.post('/users', { username: f.username.trim(), password: f.password, role: f.role });
+          }
+          this.userModal = false;
+          await this.loadUsers();
+          this.toast('账号已保存', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async removeUser(u) {
+        if (!confirm(`删除账号「${u.username}」？该用户将无法再登录。`)) return;
+        try {
+          await api.del('/users/' + u.id);
+          await this.loadUsers();
+          this.toast('账号已删除', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+
+      /* ---------------- 行业模板 ---------------- */
+      async loadTemplates() {
+        try {
+          const res = await api.get('/templates');
+          this.templates = res.templates || [];
+        } catch (e) { /* 忽略 */ }
+      },
+      async useTemplate(t) {
+        if (this.tplBusy) return;
+        if (!confirm(`用模板「${t.name}」新建一个屏幕？\n系统会自动匹配同单位、同类型的点位，匹配不到的留空，之后可在编辑器里改。`)) return;
+        this.tplBusy = t.id;
+        try {
+          const res = await api.post('/screens/from-template', { template: t.id, name: t.name });
+          await this.loadScreens();
+          await this.loadScreen(res.id);
+          this.toast(`已新建「${t.name}」，自动绑定点位 ${res.bound}/${res.total}`, 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.tplBusy = ''; }
+      },
+
       async loadDevices() {
         const [dev, drv] = await Promise.all([api.get('/devices'), api.get('/drivers')]);
         this.devices = dev.devices;
@@ -721,6 +870,7 @@
       }
       setInterval(() => { if (this.token) this.loadInfo(); }, 5000);
       setInterval(() => { if (this.token && this.view === 'overview') this.loadAlarms(); }, 4000);
+      setInterval(() => { if (this.token && this.view === 'diagnostics') this.loadDiag(); }, 5000);
     }
   }).mount('#app');
 })();

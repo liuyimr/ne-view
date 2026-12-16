@@ -295,3 +295,77 @@ button { font-family: inherit; cursor: pointer; }
 ::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, .2); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(56, 189, 248, .34); }
 ::-webkit-scrollbar-track { background: transparent; }
+/* ===== 图层 / 多选 / 组合 / 锁定 ===== */
+.w.hid { opacity: .28; filter: grayscale(.4); }
+.w.locked { cursor: default; }
+.w.sel { outline: 1.5px solid rgba(103, 232, 249, .9); outline-offset: 1px; }
+.w.primary { outline-width: 2px; box-shadow: 0 0 0 3px rgba(56, 189, 248, .16) inset; }
+.w-badge {
+  position: absolute; right: 6px; top: 6px; font-size: 11px; line-height: 1;
+  padding: 3px 5px; border-radius: 5px; background: rgba(8, 17, 30, .86);
+  border: 1px solid rgba(56, 189, 248, .28); pointer-events: none;
+}
+.layers { display: flex; flex-direction: column; gap: 3px; max-height: 210px; overflow: auto; padding-right: 2px; }
+.layer {
+  display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px;
+  border-radius: 6px; font-size: 12px; color: #a9c6e2; cursor: pointer;
+  border: 1px solid transparent; background: rgba(8, 17, 30, .5);
+}
+.layer:hover { background: rgba(56, 189, 248, .09); }
+.layer.on { border-color: rgba(103, 232, 249, .55); background: rgba(56, 189, 248, .14); color: #eafcff; }
+.layer.hid .ly-name { opacity: .45; text-decoration: line-through; }
+.ly-ico { width: 13px; text-align: center; font-size: 10.5px; color: #5eead4; }
+.ly-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-g { font-size: 10px; padding: 1px 4px; border-radius: 3px; background: rgba(167, 139, 250, .18); color: #c4b5fd; }
+.ly-b {
+  width: 19px; height: 19px; border-radius: 4px; border: 1px solid transparent;
+  background: transparent; color: #7f9bb8; font-size: 10.5px; line-height: 1; padding: 0;
+}
+.ly-b:hover { background: rgba(56, 189, 248, .14); color: #eafcff; }
+.ly-b.off { color: #f59e0b; }
+
+.multi {
+  margin: 8px 0; padding: 8px 9px; border-radius: 8px;
+  background: rgba(56, 189, 248, .08); border: 1px dashed rgba(56, 189, 248, .35);
+}
+.multi-hd { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.multi-hd b { font-size: 12px; color: #eafcff; }
+.multi-hd span { font-size: 10.5px; color: #6f8dad; }
+
+/* ===== 阈值规则 ===== */
+.rule { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; }
+.rule select {
+  height: 26px; border-radius: 5px; background: #08111e; color: #bfe9ff;
+  border: 1px solid var(--line); font-size: 11.5px; padding: 0 2px;
+}
+.rule-v { width: 66px !important; height: 26px; padding: 0 6px; font-size: 11.5px; }
+.rule-c { width: 30px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: #08111e; }
+.rule-b { display: flex; align-items: center; gap: 3px; font-size: 11px; color: #8fb0d4; }
+.rule-x {
+  width: 21px; height: 21px; border-radius: 4px; border: 1px solid var(--line);
+  background: transparent; color: #fda4af; font-size: 12px; line-height: 1; padding: 0;
+}
+
+/* ===== 模板弹窗 ===== */
+.tpl-dlg { width: 880px; max-width: 94vw; }
+.tpl-dlg .dlg-bd { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.tpl {
+  border: 1px solid rgba(56, 189, 248, .22); border-radius: 9px; padding: 11px 12px;
+  background: linear-gradient(160deg, rgba(12, 28, 46, .95), rgba(8, 17, 30, .95));
+  display: flex; flex-direction: column; gap: 7px;
+}
+.tpl-hd { display: flex; justify-content: space-between; align-items: baseline; }
+.tpl-hd b { font-size: 13px; color: #eafcff; }
+.tpl-hd span { font-size: 10.5px; color: #6f8dad; }
+.tpl p { margin: 0; font-size: 11.5px; line-height: 1.6; color: #8fb0d4; }
+.tpl-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tpl-tags span { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: rgba(56, 189, 248, .1); color: #a5d8f5; }
+.tpl .go {
+  height: 30px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px;
+  background: linear-gradient(135deg, #67e8f9, #38bdf8); color: #04121f; font-weight: 700;
+}
+.tpl .go:disabled { opacity: .6; cursor: default; }
+.tpl-dlg .hint { grid-column: 1 / -1; }
+/* 模板卡片：按钮统一贴底，避免三张卡高低不齐 */
+.tpl { min-height: 178px; }
+.tpl-tags { margin-bottom: auto; }

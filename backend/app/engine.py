@@ -57,6 +57,7 @@ class Runtime:
         with self.lock:
             if not dev:
                 self.devices.pop(device_id, None)
+                self.stats.pop(device_id, None)
                 return
             self.devices[device_id] = {
                 "id": device_id,
@@ -67,6 +68,19 @@ class Runtime:
                 "last_ok": 0,
                 "points": 0,
             }
+            # 诊断统计：进程重启后重新计数，页面会显示「本次运行」区间
+            st = self.stats.setdefault(device_id, {})
+            st.update({
+                "latency": st.get("latency"),
+                "reads": int(st.get("reads", 0)),
+                "errors": int(st.get("errors", 0)),
+                "latency_max": int(st.get("latency_max", 0)),
+                "latency_avg": float(st.get("latency_avg", 0)),
+                "last_cycle": int(st.get("last_cycle", 0)),
+                "last_error": st.get("last_error", ""),
+                "since": int(st.get("since", time.time())),
+                "samples": st.get("samples", []),
+            })
         if dev["enabled"]:
             worker = DeviceWorker(dev, self)
             self.workers[device_id] = worker
@@ -258,6 +272,30 @@ class DeviceWorker(threading.Thread):
             row["device_id"] = self.device["id"]
         return rows
 
+    def _stat_ok(self, latency: int, points: int) -> None:
+        """一次成功轮询：更新延迟均值/峰值与最近 60 次采样，供诊断页画趋势。"""
+        with self.rt.lock:
+            st = self.rt.stats.setdefault(self.device["id"], {})
+            reads = int(st.get("reads", 0)) + 1
+            avg = float(st.get("latency_avg", 0) or 0)
+            st["reads"] = reads
+            st["points"] = points
+            st["latency"] = latency
+            st["latency_avg"] = round((avg * (reads - 1) + latency) / reads, 1) if reads > 1 else float(latency)
+            st["latency_max"] = max(int(st.get("latency_max", 0) or 0), latency)
+            st["last_cycle"] = int(time.time())
+            st["last_error"] = ""
+            samples = list(st.get("samples") or [])
+            samples.append([int(time.time()), latency])
+            st["samples"] = samples[-60:]
+
+    def _stat_error(self, message: str) -> None:
+        with self.rt.lock:
+            st = self.rt.stats.setdefault(self.device["id"], {})
+            st["errors"] = int(st.get("errors", 0)) + 1
+            st["last_error"] = (message or "")[:300]
+            st["last_cycle"] = int(time.time())
+
     def _set_status(self, status: str, error: str = "") -> None:
         with self.rt.lock:
             # 设备已被删除时线程可能还在收尾，不能把它重新塞回运行态
@@ -305,19 +343,18 @@ class DeviceWorker(threading.Thread):
                 try:
                     values = self._driver.read_tags(self._tags)
                     self.rt.apply(self.device["id"], self._tags, values)
-                    with self.rt.lock:
-                        st = self.rt.stats.setdefault(self.device["id"], {})
-                        st["latency"] = int((time.time() - started) * 1000)
-                        st["reads"] = int(st.get("reads", 0)) + 1
+                    self._stat_ok(int((time.time() - started) * 1000), len(self._tags))
                     cycle_errors = 0
                     if self.rt.devices.get(self.device["id"], {}).get("status") != "online":
                         self._set_status("online", "")
                 except DriverError as exc:
                     cycle_errors += 1
+                    self._stat_error(str(exc))
                     self._set_status("error", str(exc))
                     break
                 except Exception as exc:    # noqa: BLE001
                     cycle_errors += 1
+                    self._stat_error(f"{type(exc).__name__}: {exc}")
                     self._set_status("error", f"{type(exc).__name__}: {exc}")
                     if cycle_errors >= 3:
                         break

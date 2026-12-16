@@ -34,18 +34,29 @@
         login: { username: 'admin', password: '', err: '' },
         screens: [], screenId: 1,
         screen: { name: '主屏', title: '', subtitle: '', options: { rotate: 0 } },
-        widgets: [], selId: null, origIds: new Set(),
+        widgets: [], selId: null, origIds: new Set(), multiIds: [],
         tags: [], devices: [], tagSearch: '', settings: {},
         dirty: false, saving: false,
         zoom: 1, dpr: 1,
         past: [], future: [],
         drag: null, dragType: '', guides: { v: null, h: null },
         tmpId: -1,
+        tplModal: false, templates: [], tplBusy: '', layersOpen: true,
         toast: { msg: '', type: '' }
       };
     },
     computed: {
       sel() { return this.widgets.find((w) => w.id === this.selId) || null; },
+      /* 多选集合：selId 是主选中项，multiIds 是 Ctrl/Shift 追加的项 */
+      selIds() {
+        const ids = [this.selId, ...this.multiIds].filter((id) => id !== null && id !== undefined);
+        return [...new Set(ids)].filter((id) => this.widgets.some((w) => w.id === id));
+      },
+      isMulti() { return this.selIds.length > 1; },
+      /* 图层面板：上层在前，隐藏/锁定的排到下面也保持可点 */
+      layerList() {
+        return this.widgets.slice().sort((a, b) => (b.z || 0) - (a.z || 0) || b.id - a.id);
+      },
       canUndo() { return this.past.length > 0; },
       canRedo() { return this.future.length > 0; },
       boxStyle() {
@@ -167,10 +178,12 @@
           options: Object.assign({}, w.options || {}),
           px_x: Number(w.px_x) || 0, px_y: Number(w.px_y) || 0,
           px_w: Number(w.px_w) || 240, px_h: Number(w.px_h) || 130,
-          z: Number(w.z) || 0
+          z: Number(w.z) || 0,
+          locked: !!w.locked, hidden: !!w.hidden, group_id: w.group_id || ''
         }));
         this.origIds = new Set(this.widgets.map((w) => w.id));
         this.selId = null;
+        this.multiIds = [];
         this.past = []; this.future = [];
         this.dirty = false;
         const u = new URL(location.href);
@@ -230,7 +243,8 @@
               screen_id: this.screenId, type: w.type, title: w.title || '', subtitle: w.subtitle || '',
               tags: w.tags || [], options: w.options || {}, x: 0, y: 0, w: 1, h: 1,
               px_x: Math.round(w.px_x), px_y: Math.round(w.px_y),
-              px_w: Math.round(w.px_w), px_h: Math.round(w.px_h), z: w.z || 0, sort: 0
+              px_w: Math.round(w.px_w), px_h: Math.round(w.px_h), z: w.z || 0, sort: 0,
+              locked: !!w.locked, hidden: !!w.hidden, group_id: w.group_id || ''
             };
             if (w.id > 0) {
               await this.api('/api/widgets/' + w.id, { method: 'PUT', body });
@@ -282,7 +296,114 @@
       },
 
       /* ---------------- 新建 / 选择 / 删除 ---------------- */
-      select(w) { this.selId = w ? w.id : null; },
+      /* 点击选择：Ctrl/Shift 追加；点了同组组件自动整组选中 */
+      select(w, e) {
+        if (!w) { this.selId = null; this.multiIds = []; return; }
+        const add = !!(e && (e.ctrlKey || e.metaKey || e.shiftKey));
+        if (add) {
+          if (this.selIds.includes(w.id)) {
+            const left = this.selIds.filter((id) => id !== w.id);
+            this.selId = left.length ? left[left.length - 1] : null;
+            this.multiIds = left.slice(0, -1);
+          } else {
+            this.multiIds = this.selIds.slice();
+            this.selId = w.id;
+          }
+          return;
+        }
+        const group = w.group_id ? this.widgets.filter((o) => o.group_id === w.group_id) : [w];
+        this.selId = w.id;
+        this.multiIds = group.filter((o) => o.id !== w.id).map((o) => o.id);
+      },
+      selectedWidgets() { return this.selIds.map((id) => this.byId(id)).filter(Boolean); },
+      isSelected(id) { return this.selIds.includes(id); },
+
+      /* ---------------- 组合 / 锁定 / 隐藏 ---------------- */
+      groupSelected() {
+        if (!this.isMulti) { this.toastMsg('按住 Ctrl 或 Shift 再点，选中 2 个以上才能组合', 'warn'); return; }
+        this.snap();
+        const gid = 'g' + Date.now().toString(36);
+        this.selectedWidgets().forEach((w) => { w.group_id = gid; });
+        this.toastMsg('已组合 ' + this.selIds.length + ' 个组件，点其中任一即可整体选中', 'ok');
+      },
+      ungroupSelected() {
+        const list = this.selectedWidgets().filter((w) => w.group_id);
+        if (!list.length) { this.toastMsg('选中的组件不在组合里', 'warn'); return; }
+        this.snap();
+        list.forEach((w) => { w.group_id = ''; });
+        this.toastMsg('已取消组合', 'ok');
+      },
+      toggleLock(w) {
+        this.snap();
+        w.locked = !w.locked;
+      },
+      toggleHidden(w) {
+        this.snap();
+        w.hidden = !w.hidden;
+        if (w.hidden) this.toastMsg('已隐藏：大屏不显示，编辑器里半透明显示', 'ok');
+      },
+      lockSelected(val) {
+        const list = this.selectedWidgets();
+        if (!list.length) return;
+        this.snap();
+        list.forEach((w) => { w.locked = val; });
+      },
+      hideSelected(val) {
+        const list = this.selectedWidgets();
+        if (!list.length) return;
+        this.snap();
+        list.forEach((w) => { w.hidden = val; });
+      },
+      /* 层级：拖动排序（图层里上下移） */
+      moveLayer(w, dir) {
+        const sorted = this.layerList;
+        const i = sorted.findIndex((o) => o.id === w.id);
+        const other = sorted[i + dir];
+        if (!other) return;
+        this.snap();
+        const z = w.z || 0;
+        w.z = other.z || 0;
+        other.z = z;
+        if (w.z === other.z) { other.z = z + dir; }
+      },
+
+      /* ---------------- 对齐 / 分布 ---------------- */
+      align(dir) {
+        const list = this.selectedWidgets();
+        if (list.length < 2) { this.toastMsg('先选中 2 个以上组件', 'warn'); return; }
+        this.snap();
+        const minX = Math.min(...list.map((w) => w.px_x));
+        const maxR = Math.max(...list.map((w) => w.px_x + w.px_w));
+        const minY = Math.min(...list.map((w) => w.px_y));
+        const maxB = Math.max(...list.map((w) => w.px_y + w.px_h));
+        list.forEach((w) => {
+          if (dir === 'left') w.px_x = minX;
+          if (dir === 'hcenter') w.px_x = Math.round((minX + maxR) / 2 - w.px_w / 2);
+          if (dir === 'right') w.px_x = maxR - w.px_w;
+          if (dir === 'top') w.px_y = minY;
+          if (dir === 'vcenter') w.px_y = Math.round((minY + maxB) / 2 - w.px_h / 2);
+          if (dir === 'bottom') w.px_y = maxB - w.px_h;
+        });
+      },
+      distribute(axis) {
+        const list = this.selectedWidgets();
+        if (list.length < 3) { this.toastMsg('分布至少选中 3 个组件', 'warn'); return; }
+        this.snap();
+        const key = axis === 'x' ? 'px_x' : 'px_y';
+        const size = axis === 'x' ? 'px_w' : 'px_h';
+        const sorted = list.slice().sort((a, b) => a[key] - b[key]);
+        const first = sorted[0], last = sorted[sorted.length - 1];
+        const total = (last[key] + last[size]) - first[key];
+        const used = sorted.reduce((s, w) => s + w[size], 0);
+        const gap = (total - used) / (sorted.length - 1);
+        let cursor = first[key];
+        sorted.forEach((w, i) => {
+          if (i === 0) { w[key] = first[key]; cursor = w[key] + w[size] + gap; return; }
+          w[key] = Math.round(cursor);
+          cursor = w[key] + w[size] + gap;
+        });
+      },
+
       defaultOptions(type) {
         const lib = LIB.find((l) => l.type === type);
         return Object.assign({}, (lib && lib.options) || {});
@@ -325,51 +446,73 @@
         this.dragType = '';
       },
       removeWidget() {
-        if (!this.sel) return;
+        const list = this.selectedWidgets().filter((w) => !w.locked);
+        if (!list.length) { this.toastMsg('选中的组件已锁定，先解锁再删除', 'warn'); return; }
         this.snap();
-        this.widgets = this.widgets.filter((w) => w.id !== this.selId);
+        const ids = new Set(list.map((w) => w.id));
+        this.widgets = this.widgets.filter((w) => !ids.has(w.id));
         this.selId = null;
+        this.multiIds = [];
       },
       duplicateWidget() {
-        if (!this.sel) return;
+        const list = this.selectedWidgets();
+        if (!list.length) return;
         this.snap();
-        const c = JSON.parse(JSON.stringify(this.sel));
-        c.id = this.tmpId--;
-        c.px_x = Math.min(DESIGN_W - c.px_w, c.px_x + 24);
-        c.px_y = Math.min(DESIGN_H - c.px_h, c.px_y + 24);
-        c.z = (this.sel.z || 0) + 1;
-        this.widgets.push(c);
-        this.selId = c.id;
+        const ids = [];
+        list.forEach((w) => {
+          const c = JSON.parse(JSON.stringify(w));
+          c.id = this.tmpId--;
+          c.px_x = Math.min(DESIGN_W - c.px_w, c.px_x + 24);
+          c.px_y = Math.min(DESIGN_H - c.px_h, c.px_y + 24);
+          c.z = (w.z || 0) + 1;
+          c.group_id = w.group_id ? 'g' + Date.now().toString(36) + ids.length : '';
+          this.widgets.push(c);
+          ids.push(c.id);
+        });
+        this.selId = ids[0];
+        this.multiIds = ids.slice(1);
       },
       bringForward() {
-        if (!this.sel) return;
+        const list = this.selectedWidgets();
+        if (!list.length) return;
         this.snap();
-        this.sel.z = (this.sel.z || 0) + 1;
+        list.forEach((w) => { w.z = (w.z || 0) + 1; });
       },
       sendBackward() {
-        if (!this.sel) return;
+        const list = this.selectedWidgets();
+        if (!list.length) return;
         this.snap();
-        this.sel.z = Math.max(0, (this.sel.z || 0) - 1);
+        list.forEach((w) => { w.z = Math.max(0, (w.z || 0) - 1); });
       },
       centerH() {
-        if (!this.sel) return;
+        const list = this.selectedWidgets();
+        if (!list.length) return;
         this.snap();
-        this.sel.px_x = Math.round((DESIGN_W - this.sel.px_w) / 2);
+        const minX = Math.min(...list.map((w) => w.px_x));
+        const maxR = Math.max(...list.map((w) => w.px_x + w.px_w));
+        const center = (minX + maxR) / 2;
+        list.forEach((w) => { w.px_x = Math.round(center - w.px_w / 2); });
       },
 
       /* ---------------- 拖动 / 缩放 ---------------- */
       startMove(e, w) {
         if (e.button !== 0) return;
-        this.select(w);
+        const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+        if (!this.isSelected(w.id) || additive) this.select(w, e);
+        if (w.locked) { this.toastMsg('该组件已锁定：在图层面板点锁图标解锁', 'warn'); return; }
+        const items = this.selectedWidgets().filter((o) => !o.locked)
+          .map((o) => ({ id: o.id, x: o.px_x, y: o.px_y }));
+        if (!items.some((o) => o.id === w.id)) items.push({ id: w.id, x: w.px_x, y: w.px_y });
         this.drag = {
           mode: 'move', id: w.id, sx: e.clientX, sy: e.clientY,
-          ox: w.px_x, oy: w.px_y, ow: w.px_w, oh: w.px_h, moved: false
+          ox: w.px_x, oy: w.px_y, ow: w.px_w, oh: w.px_h, moved: false, items
         };
         window.addEventListener('mousemove', this.onMove);
         window.addEventListener('mouseup', this.onUp);
       },
       startResize(e, w, handle) {
         if (e.button !== 0) return;
+        if (w.locked) { this.toastMsg('该组件已锁定，不能改尺寸', 'warn'); return; }
         this.select(w);
         this.drag = {
           mode: 'resize', handle, id: w.id, sx: e.clientX, sy: e.clientY,
@@ -391,11 +534,29 @@
           this.snap();          /* 真正开始移动时才记一次撤销点 */
         }
         if (d.mode === 'move') {
+          if (d.items && d.items.length > 1) {
+            /* 多选/组合：整组平移，边界按整组外框算 */
+            const minX = Math.min(...d.items.map((o) => o.x));
+            const minY = Math.min(...d.items.map((o) => o.y));
+            const maxX = Math.max(...d.items.map((o) => o.x + (this.byId(o.id) || {}).px_w));
+            const maxY = Math.max(...d.items.map((o) => o.y + (this.byId(o.id) || {}).px_h));
+            const clampX = Math.max(-minX, Math.min(DESIGN_W - maxX, dx));
+            const clampY = Math.max(Math.max(92, -minY), Math.min(DESIGN_H - maxY, dy));
+            d.items.forEach((o) => {
+              const item = this.byId(o.id);
+              if (!item) return;
+              item.px_x = Math.round(o.x + clampX);
+              item.px_y = Math.round(o.y + clampY);
+            });
+            this.guides = { v: null, h: null };
+            this.dirty = true;
+            return;
+          }
           let nx = d.ox + dx;
           let ny = d.oy + dy;
           const snapped = this.applySnap(w, nx, ny);
           w.px_x = Math.round(Math.max(0, Math.min(DESIGN_W - w.px_w, snapped.x)));
-          w.px_y = Math.round(Math.max(0, Math.min(DESIGN_H - w.px_h, snapped.y)));
+          w.px_y = Math.round(Math.max(92, Math.min(DESIGN_H - w.px_h, snapped.y)));
         } else {
           let x = d.ox, y = d.oy, ww = d.ow, hh = d.oh;
           const h = d.handle;
@@ -488,21 +649,87 @@
         if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); this.save(); return; }
         if (ctrl && e.key.toLowerCase() === 'd') {
           e.preventDefault();
-          if (this.sel) this.duplicateWidget();
+          this.duplicateWidget();
           return;
         }
+        if (ctrl && e.key.toLowerCase() === 'g') {
+          e.preventDefault();
+          e.shiftKey ? this.ungroupSelected() : this.groupSelected();
+          return;
+        }
+        if (ctrl && e.key.toLowerCase() === 'l') {
+          e.preventDefault();
+          const list = this.selectedWidgets();
+          if (list.length) { const v = !list.every((w) => w.locked); this.lockSelected(v); }
+          return;
+        }
+        if (e.key === 'Escape') { this.selId = null; this.multiIds = []; return; }
         if (!this.sel) return;
-        const w = this.sel;
         const step = e.shiftKey ? 10 : 1;
         if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.removeWidget(); return; }
-        if (e.key === 'Escape') { this.selId = null; return; }
         const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
         if (moves[e.key]) {
           e.preventDefault();
           this.snap();
-          w.px_x = Math.max(0, Math.min(DESIGN_W - w.px_w, w.px_x + moves[e.key][0]));
-          w.px_y = Math.max(0, Math.min(DESIGN_H - w.px_h, w.px_y + moves[e.key][1]));
+          this.selectedWidgets().filter((w) => !w.locked).forEach((w) => {
+            w.px_x = Math.max(0, Math.min(DESIGN_W - w.px_w, w.px_x + moves[e.key][0]));
+            w.px_y = Math.max(92, Math.min(DESIGN_H - w.px_h, w.px_y + moves[e.key][1]));
+          });
         }
+      },
+      /* ---------------- 行业模板 ---------------- */
+      async openTemplates() {
+        this.tplModal = true;
+        if (this.templates.length) return;
+        try {
+          const r = await this.api('/api/templates');
+          this.templates = r.templates || [];
+        } catch (e) { this.toastMsg(e.message, 'err'); }
+      },
+      async useTemplate(t) {
+        if (this.dirty && !confirm('当前屏幕有未保存的修改。套用模板是「新建一屏」，不会覆盖当前屏，继续？')) return;
+        this.tplBusy = t.id;
+        try {
+          const r = await this.api('/api/screens/from-template', {
+            method: 'POST', body: { template: t.id, name: t.name }
+          });
+          await this.loadMeta();
+          await this.loadScreen(r.id);
+          this.tplModal = false;
+          this.toastMsg(r.bound
+            ? `已按「${t.name}」建屏，自动绑定 ${r.bound}/${r.total} 个组件`
+            : `已按「${t.name}」建屏，但没匹配到点位，请手动绑定`, r.bound ? 'ok' : 'warn');
+        } catch (e) {
+          this.toastMsg(e.message || '套用失败', 'err');
+        } finally { this.tplBusy = ''; }
+      },
+
+      /* ---------------- 阈值联动 ---------------- */
+      rulesOf(w) {
+        if (!w) return [];
+        if (!Array.isArray(w.options.rules)) w.options.rules = [];
+        return w.options.rules;
+      },
+      addRule() {
+        if (!this.sel) return;
+        this.snap();
+        const rules = this.rulesOf(this.sel);
+        rules.push({ op: '>=', value: 80, color: '#f43f5e', blink: true });
+      },
+      removeRule(i) {
+        if (!this.sel) return;
+        this.snap();
+        this.rulesOf(this.sel).splice(i, 1);
+      },
+      applyPreset() {
+        if (!this.sel) return;
+        this.snap();
+        this.sel.options.rules = [
+          { op: '>=', value: 80, color: '#f43f5e', blink: true },
+          { op: '>=', value: 60, color: '#f59e0b', blink: false },
+          { op: '<=', value: 20, color: '#3b82f6', blink: false }
+        ];
+        this.toastMsg('已套用「高报红 / 预警橙 / 低报蓝」，数值按点位实际范围改一下', 'ok');
       },
       toastMsg(msg, type) {
         this.toast = { msg, type: type || '' };
