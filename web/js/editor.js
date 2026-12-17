@@ -14,6 +14,9 @@
     { type: 'gauge', name: '仪表盘', icon: '◎', w: 340, h: 300, options: { min: 0, max: 100 } },
     { type: 'table', name: '数据表格', icon: '▤', w: 560, h: 330, options: {} },
     { type: 'control', name: '点位控制', icon: '⏻', w: 460, h: 260, options: {} },
+    { type: 'button', name: '操作按钮', icon: '▶', w: 200, h: 120, options: { action: 'toggle', confirm: true, on_text: '停止', off_text: '启动', color: '#22d3ee', pulse_ms: 800 } },
+    { type: 'lamp', name: '指示灯', icon: '●', w: 220, h: 110, options: { blink: false, states: [{ v: 0, text: '停止', color: '#64748b' }, { v: 1, text: '运行', color: '#22c55e' }] } },
+    { type: 'faceplate', name: '设备面板', icon: '▤', w: 320, h: 210, options: { slots: {}, confirm: true, pulse_ms: 800, fault_nc: false } },
     { type: 'alarms', name: '实时报警', icon: '⚠', w: 460, h: 260, options: {} },
     { type: 'status', name: '设备状态', icon: '⬡', w: 460, h: 170, options: {} },
     { type: 'text', name: '文字标题', icon: 'T', w: 520, h: 100, options: { font: 34, color: '#eafcff' } }
@@ -21,7 +24,8 @@
 
   const TYPES = {
     kpi: '数字卡片', line: '趋势曲线', bar: '柱状对比', pie: '环形占比', gauge: '仪表盘',
-    table: '数据表格', control: '点位控制', alarms: '实时报警', status: '设备状态', text: '文字标题'
+    table: '数据表格', control: '点位控制', alarms: '实时报警', status: '设备状态', text: '文字标题',
+    button: '操作按钮', lamp: '指示灯', faceplate: '设备面板'
   };
 
   createApp({
@@ -67,7 +71,7 @@
       },
       tagGroups() {
         const q = this.tagSearch.trim().toLowerCase();
-        const writableOnly = this.sel && this.sel.type === 'control';
+        const writableOnly = this.sel && ['control', 'button'].includes(this.sel.type);
         const groups = {};
         this.tags.forEach((t) => {
           if (writableOnly && !t.writable) return;
@@ -92,7 +96,7 @@
         return d ? d.name : '';
       },
       byId(id) { return this.widgets.find((w) => w.id === id); },
-      needsTags(type) { return ['kpi', 'line', 'bar', 'pie', 'gauge', 'table', 'control'].includes(type); },
+      needsTags(type) { return ['kpi', 'line', 'bar', 'pie', 'gauge', 'table', 'control', 'button', 'lamp'].includes(type); },
       wStyle(w) {
         return {
           left: (w.px_x || 0) + 'px', top: (w.px_y || 0) + 'px',
@@ -615,6 +619,37 @@
         this.guides = { v: null, h: null };
       },
 
+      /* ---------------- 操作元件属性 ---------------- */
+      slotsOf(w) {
+        if (!w) return {};
+        if (!w.options) w.options = {};
+        if (!w.options.slots) w.options.slots = {};
+        return w.options.slots;
+      },
+      statesOf(w) {
+        if (!w || !w.options) return [];
+        if (!Array.isArray(w.options.states) || !w.options.states.length) {
+          w.options.states = [{ v: 0, text: '停止', color: '#64748b' }, { v: 1, text: '运行', color: '#22c55e' }];
+        }
+        return w.options.states;
+      },
+      addState(w) {
+        const list = this.statesOf(w);
+        if (list.length >= 4) { this.toastMsg('最多 4 个状态，够用了', 'warn'); return; }
+        this.snap();
+        list.push({ v: list.length, text: '状态' + (list.length + 1), color: '#38bdf8' });
+      },
+      delState(w, i) {
+        const list = this.statesOf(w);
+        if (list.length <= 2) { this.toastMsg('至少保留 2 个状态', 'warn'); return; }
+        this.snap();
+        list.splice(i, 1);
+      },
+      tagNameById(id) {
+        const t = this.tags.find((x) => String(x.id) === String(id));
+        return t ? t.name : '未绑定';
+      },
+
       /* ---------------- 点位绑定 ---------------- */
       isPicked(id) { return !!this.sel && (this.sel.tags || []).includes(id); },
       toggleTag(t) {
@@ -622,7 +657,7 @@
         this.snap();
         const tags = this.sel.tags || (this.sel.tags = []);
         const i = tags.indexOf(t.id);
-        if (this.sel.type === 'gauge') {
+        if (['gauge', 'button', 'lamp'].includes(this.sel.type)) {
           this.sel.tags = i >= 0 ? [] : [t.id];
           return;
         }

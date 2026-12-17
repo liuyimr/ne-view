@@ -65,7 +65,10 @@ python backend/run.py 8000
 
 ## 2. Features
 
-- **Widget library**: value card, trend chart, gauge, donut, bar chart, data table, status lamp, alarm list, control widget, text heading.
+- **Widget library**: value card, trend chart, gauge, donut, bar chart, data table, status lamp, alarm list, control widget, text heading, plus **push button / indicator lamp / device faceplate**.
+- **Control elements**: buttons toggle, set, reset, jog (pulse) or open a set-point dialog, with two labels, colour and a confirm step; lamps map a tag value to 2–4 colour/text states (optional blink, grey "bad quality"); a faceplate bundles run/fault lamps, start / stop / reset and auto/manual. Start/stop use a **server-side pulse** — write 1, the server writes 0 after N ms, so a dropped browser cannot leave an output energised. Elements grey out with the reason when the device is offline or the account lacks write permission.
+
+![Control elements](docs/images/大屏-操作元件.png)
 - **Editor**: pixel positioning, 6px snapping, alignment guides, 8-way resize, arrow-key nudge, `Ctrl+D` duplicate, `Ctrl+Z/Y` undo/redo, `Ctrl+S` save, one-click preview.
 - **Layers & groups**: layer list with hide / lock / reorder, `Ctrl`-click to multi-select, `Ctrl+G` to group, six-way align and distribute.
 - **Threshold rules**: `>=` `>` `<=` `<` `==` per widget, recolour or blink on hit, one-click presets (high / warning / low).
@@ -127,9 +130,10 @@ Pin one screen on a player with `http://IP:8000/?screen=2`.
 
 ## 5. Writing values and the audit trail
 
-1. Mark the tag **writable** in *Tags* (BOOL becomes a switch, numeric becomes a *Set* button).
+1. Mark the tag **writable** in *Tags* (BOOL becomes a switch, numeric becomes a *Set* button). To restrict who may write it, tick the allowed roles — leaving them empty means every signed-in role, and admin can always write.
 2. Log in from the dashboard (optional 30-day remember).
 3. After a write the value is read back; if it did not change you get "maybe overwritten by the PLC program".
+4. If the device is offline / in error / disabled, writes and pulses are rejected with `409` and a reason; a role violation returns `403`. Both are written to the audit table.
 
 ![Write](docs/images/大屏-写值.png)
 
@@ -137,7 +141,7 @@ The audit table (*Admin → Operation log*) stores login success/failure, write 
 
 ![Audit log](docs/images/后台-操作日志.png)
 
-> `POST /api/tags/{id}/write` requires a token and a writable tag. Polling and writing use separate connections, so a write never breaks the trend.
+> `POST /api/tags/{id}/write` requires a token and a writable tag. Polling and writing use separate connections, so a write never breaks the trend. Start / stop / reset on buttons and faceplates use `POST /api/tags/{id}/pulse` (`{value, ms}`, 100–10000 ms) and the server resets the output when the time is up.
 
 ### Roles
 

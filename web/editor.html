@@ -98,6 +98,17 @@
               <div v-else-if="w.type === 'text'" class="w-ph ph-text">
                 <b>{{ w.title || '标题文字' }}</b><small>{{ w.subtitle }}</small>
               </div>
+              <div v-else-if="w.type === 'button'" class="w-ph ph-btn">
+                <b>▶</b><small>{{ w.title || '操作按钮' }}</small>
+              </div>
+              <div v-else-if="w.type === 'lamp'" class="w-ph ph-lamp">
+                <i></i><small>{{ w.title || '指示灯' }}</small>
+              </div>
+              <div v-else-if="w.type === 'faceplate'" class="w-ph ph-fp">
+                <b>{{ w.title || '设备面板' }}</b>
+                <span><i></i>运行 <i class="bad"></i>故障</span>
+                <em>启动 · 停止 · 复位</em>
+              </div>
               <div v-else class="w-ph ph-kpi">?</div>
 
               <div class="w-meta">
@@ -137,7 +148,7 @@
             <div v-for="w in layerList" :key="w.id" class="layer"
                  :class="{ on: isSelected(w.id), hid: w.hidden }" @click="select(w, $event)"
                  :title="'点击选中；Ctrl+点击多选'">
-              <span class="ly-ico">{{ w.type === 'text' ? 'T' : w.type === 'alarms' ? '⚠' : w.type === 'status' ? '⬡' : '▣' }}</span>
+              <span class="ly-ico">{{ w.type === 'text' ? 'T' : w.type === 'alarms' ? '⚠' : w.type === 'status' ? '⬡' : w.type === 'button' ? '▶' : w.type === 'lamp' ? '●' : w.type === 'faceplate' ? '▤' : '▣' }}</span>
               <span class="ly-name">{{ w.title || typeName(w.type) }}</span>
               <span v-if="w.group_id" class="ly-g">组</span>
               <button class="ly-b" :class="{ off: w.hidden }" @click.stop="toggleHidden(w)"
@@ -237,11 +248,93 @@
           <div class="row"><label>颜色</label><input type="color" v-model="sel.options.color" @focus="snap"></div>
         </template>
 
+        <!-- 操作按钮 -->
+        <template v-if="sel.type === 'button'">
+          <div class="row" style="margin-top:10px"><label>动作</label>
+            <select v-model="sel.options.action" @focus="snap">
+              <option value="toggle">切换（开/关）</option>
+              <option value="on">置位（写 1）</option>
+              <option value="off">复位（写 0）</option>
+              <option value="pulse">点动（自动复位）</option>
+              <option value="set">弹出设定值</option>
+            </select>
+          </div>
+          <div class="row" v-if="sel.options.action === 'pulse'"><label>点动毫秒</label>
+            <input type="number" min="100" max="10000" step="100" v-model.number="sel.options.pulse_ms" @focus="snap" placeholder="800"></div>
+          <div class="row"><label>文字</label>
+            <input type="text" v-model="sel.options.text" @focus="snap" placeholder="置位/复位/点动时显示的文字">
+          </div>
+          <div class="row" v-if="sel.options.action === 'toggle'"><label>切换文字</label>
+            <input type="text" v-model="sel.options.off_text" @focus="snap" placeholder="停止时显示：启动">
+            <input type="text" v-model="sel.options.on_text" @focus="snap" placeholder="运行时显示：停止">
+          </div>
+          <div class="row"><label>颜色</label><input type="color" v-model="sel.options.color" @focus="snap"></div>
+          <div class="row"><label>二次确认</label>
+            <select v-model="sel.options.confirm" @focus="snap">
+              <option :value="true">点击后弹确认</option>
+              <option :value="false">直接下发</option>
+            </select>
+          </div>
+          <div class="row" v-if="sel.options.confirm !== false"><label>确认文案</label>
+            <input type="text" v-model="sel.options.confirm_text" @focus="snap" placeholder="留空用默认：确认对「{name}」执行…"></div>
+        </template>
+
+        <!-- 指示灯 -->
+        <template v-if="sel.type === 'lamp'">
+          <div class="sec-t" style="margin-top:10px"><span>状态映射</span><span>按点位值显示</span></div>
+          <div class="rule" v-for="(s, i) in statesOf(sel)" :key="i">
+            <input type="number" v-model.number="s.v" class="rule-v" style="width:64px" @focus="snap" title="点位值">
+            <input type="text" v-model="s.text" placeholder="文字" @focus="snap" style="flex:1;min-width:60px">
+            <input type="color" v-model="s.color" class="rule-c" @focus="snap">
+            <button class="rule-x" @click="delState(sel, i)" title="删除这个状态">×</button>
+          </div>
+          <div class="btn-row">
+            <button @click="addState(sel)">+ 状态</button>
+            <button @click="sel.options.states = [{ v: 0, text: '停止', color: '#64748b' }, { v: 1, text: '运行', color: '#22c55e' }]; snap()">恢复默认</button>
+          </div>
+          <div class="row" style="margin-top:8px"><label>闪烁</label>
+            <select v-model="sel.options.blink" @focus="snap">
+              <option :value="false">常亮</option>
+              <option :value="true">非 0 状态闪烁</option>
+            </select>
+          </div>
+          <div class="hint">数值与点位值完全相等即命中；通讯质量差时显示灰色“通讯异常”。</div>
+        </template>
+
+        <!-- 设备面板 -->
+        <template v-if="sel.type === 'faceplate'">
+          <div class="sec-t" style="margin-top:10px"><span>面板点位</span><span>启动/停止走脉冲</span></div>
+          <div class="row" v-for="key in ['run','fault','start','stop','reset','mode']" :key="key">
+            <label>{{ { run:'运行', fault:'故障', start:'启动', stop:'停止', reset:'复位', mode:'手/自动' }[key] }}</label>
+            <select v-model="slotsOf(sel)[key]" @focus="snap">
+              <option value="">不绑定</option>
+              <optgroup v-for="g in tagGroups" :key="g.device" :label="g.device">
+                <option v-for="t in g.tags" :key="t.id" :value="String(t.id)">{{ t.name }} · {{ t.address }}</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="row"><label>故障常闭</label>
+            <select v-model="sel.options.fault_nc" @focus="snap">
+              <option :value="false">常开（=1 故障）</option>
+              <option :value="true">常闭（=0 故障）</option>
+            </select>
+          </div>
+          <div class="row"><label>脉冲毫秒</label>
+            <input type="number" min="100" max="10000" step="100" v-model.number="sel.options.pulse_ms" @focus="snap" placeholder="800"></div>
+          <div class="row"><label>二次确认</label>
+            <select v-model="sel.options.confirm" @focus="snap">
+              <option :value="true">点击后弹确认</option>
+              <option :value="false">直接下发</option>
+            </select>
+          </div>
+          <div class="hint">启动/停止/复位用服务端脉冲：写 1 后在设定毫秒数自动写 0，浏览器掉线也不会卡住输出。</div>
+        </template>
+
         <!-- 点位绑定 -->
         <template v-if="needsTags(sel.type)">
           <div class="sec-t" style="margin-top:14px">
             <span>点位绑定</span>
-            <span>{{ sel.type === 'gauge' ? '单选' : '可多选' }}{{ sel.type === 'control' ? ' · 仅可写' : '' }}</span>
+            <span>{{ ['gauge','button','lamp'].includes(sel.type) ? '单选' : '可多选' }}{{ sel.type === 'control' ? ' · 仅可写' : '' }}{{ sel.type === 'button' ? ' · 仅可写' : '' }}</span>
           </div>
           <div class="picker">
             <div class="picker-hd"><input type="text" v-model="tagSearch" placeholder="搜索点位 / 设备 / 地址"></div>
@@ -260,7 +353,7 @@
           <div class="picked">
             <span v-for="t in pickedTags" :key="t.id">{{ t.name }}<b @click="toggleTag(t)">×</b></span>
           </div>
-          <div class="hint">{{ sel.type === 'control' ? '控制组件只显示“允许写入”的点位，BOOL 点位显示为开关。' : '同一个组件里点位过多会挤，建议控制在 6 个以内。' }}</div>
+          <div class="hint">{{ sel.type === 'control' ? '控制组件只显示“允许写入”的点位，BOOL 点位显示为开关。' : sel.type === 'button' ? '按钮只显示“允许写入”的点位；离线或无权限时按钮会自动置灰。' : sel.type === 'lamp' ? '指示灯可绑定任意点位，按下面的状态映射显示颜色与文字。' : '同一个组件里点位过多会挤，建议控制在 6 个以内。' }}</div>
         </template>
 
         <!-- 阈值联动 -->

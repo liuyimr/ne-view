@@ -812,6 +812,15 @@
         <label><input type="checkbox" v-model="tagForm.record" style="width:auto;margin-right:6px">记录历史</label>
         <label style="margin-left:16px"><input type="checkbox" v-model="tagForm.writable" style="width:auto;margin-right:6px">允许写入</label>
       </div>
+      <div class="field" v-if="tagForm.writable" style="margin-top:2px">
+        <label>允许写值的角色</label>
+        <div class="role-picks">
+          <label v-for="r in [{k:'operator',n:'操作员'},{k:'engineer',n:'工程师'},{k:'admin',n:'管理员'}]" :key="r.k">
+            <input type="checkbox" :value="r.k" v-model="tagRoleList"> {{ r.n }}
+          </label>
+          <span class="hint-inline">全不勾 = 所有登录角色都能写；管理员始终可写。</span>
+        </div>
+      </div>
 
       <div class="modal-ft">
         <button class="btn" @click="tagModal = false">取消</button>

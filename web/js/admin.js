@@ -142,6 +142,11 @@
       deviceTags() {
         return this.tags.filter((t) => t.device_id === this.tagDeviceId);
       },
+      /* 点位写值角色：后端存逗号分隔字符串，前端用多选框数组 */
+      tagRoleList: {
+        get() { return String((this.tagForm && this.tagForm.write_roles) || '').split(',').filter(Boolean); },
+        set(list) { this.tagForm.write_roles = (list || []).join(','); }
+      },
       currentDriver() {
         return this.drivers.find((d) => d.key === this.deviceForm.driver) || { fields: [], desc: '', address_hint: '' };
       },
@@ -587,7 +592,7 @@
       emptyTag() {
         return {
           device_id: this.tagDeviceId, name: '', address: '', data_type: 'auto', word_order: 'auto',
-          scale: 1, offset: 0, decimals: 2, unit: '', length: 0, writable: false, record: true,
+          scale: 1, offset: 0, decimals: 2, unit: '', length: 0, writable: false, write_roles: '', record: true,
           sim: '', alarm_enabled: true, alarm_hihi: null, alarm_high: null, alarm_low: null, alarm_lolo: null, sort: 0
         };
       },

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import threading
 import time
 from typing import Any
 
@@ -29,8 +30,8 @@ ROLE_KEYS = tuple(ROLE_NAMES)
 
 TAG_COLUMNS = [
     "name", "address", "data_type", "word_order", "scale", "offset", "decimals", "unit",
-    "length", "writable", "record", "sim", "alarm_enabled", "alarm_hihi", "alarm_high",
-    "alarm_low", "alarm_lolo", "sort",
+    "length", "writable", "write_roles", "record", "sim", "alarm_enabled", "alarm_hihi",
+    "alarm_high", "alarm_low", "alarm_lolo", "sort",
 ]
 
 
@@ -104,6 +105,7 @@ class TagIn(BaseModel):
     unit: str = ""
     length: int = 0
     writable: bool = False
+    write_roles: str = ""
     record: bool = True
     sim: str = ""
     alarm_enabled: bool = True
@@ -175,6 +177,12 @@ class WriteIn(BaseModel):
     value: Any
 
 
+class PulseIn(BaseModel):
+    """点动：先写 value，ms 毫秒后自动写 0，由服务端执行，浏览器关掉也不会卡在 1。"""
+    value: Any = 1
+    ms: int = 800
+
+
 class LayoutIn(BaseModel):
     items: list[dict] = []
 
@@ -194,6 +202,7 @@ def _tag_out(row: dict) -> dict:
     out = dict(row)
     for key in ("writable", "record", "alarm_enabled"):
         out[key] = bool(row.get(key))
+    out["write_roles"] = str(row.get("write_roles") or "")
     return out
 
 
@@ -469,6 +478,7 @@ def create_tag(body: TagIn, user: dict = Depends(require_config)):
     payload = body.model_dump()
     device_id = payload.pop("device_id")
     payload["address"] = _norm_address(device_id, payload["address"])
+    payload["write_roles"] = _clean_roles(payload.get("write_roles"))
     cols = ", ".join(["device_id"] + TAG_COLUMNS)
     marks = ", ".join(["?"] * (len(TAG_COLUMNS) + 1))
     values = [device_id] + [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
@@ -485,6 +495,7 @@ def update_tag(tag_id: int, body: TagIn, user: dict = Depends(require_config)):
     payload = body.model_dump()
     payload.pop("device_id", None)
     payload["address"] = _norm_address(row["device_id"], payload["address"])
+    payload["write_roles"] = _clean_roles(payload.get("write_roles"))
     sets = ", ".join(f"{c}=?" for c in TAG_COLUMNS)
     values = [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
     db.execute(f"UPDATE tags SET {sets} WHERE id=?", values + [tag_id])
@@ -543,6 +554,78 @@ def _val_txt(row: dict | None, value) -> str:
     return txt
 
 
+def _clean_roles(raw: str | None) -> str:
+    """点位级写值角色白名单，存成 "admin,engineer"；空串表示所有登录角色都能写。"""
+    keys = [p.strip() for p in str(raw or "").replace("，", ",").split(",") if p.strip()]
+    out: list[str] = []
+    for k in keys:
+        if k in ROLE_KEYS and k not in out:
+            out.append(k)
+    return ",".join(out)
+
+
+def _role_can_write(row: dict, user: dict) -> bool:
+    """admin 始终可写；其余角色看点位白名单，白名单为空表示不限制。"""
+    role = (user or {}).get("r") or "operator"
+    if role == "admin":
+        return True
+    allow = [p for p in str((row or {}).get("write_roles") or "").split(",") if p]
+    return not allow or role in allow
+
+
+def _device_status(device_id: int) -> str:
+    st = engine.runtime.snapshot().get("devices", {}).get(device_id) or {}
+    return str(st.get("status") or "offline")
+
+
+_OFFLINE_NAMES = {"offline": "离线", "error": "通讯异常", "disabled": "已停用", "connecting": "正在连接"}
+
+
+def _write_block_reason(row: dict, user: dict) -> tuple[int, str]:
+    """返回 (HTTP 状态码, 原因)，0 表示允许写。"""
+    if not row.get("writable"):
+        return 400, "该点位未开启写入权限"
+    if not _role_can_write(row, user):
+        allow = "、".join(ROLE_NAMES.get(k, k) for k in str(row.get("write_roles") or "").split(",") if k)
+        return 403, f"当前账号（{ROLE_NAMES.get(user.get('r') or 'operator')}）没有该点位的写权限，可写角色：{allow or '管理员'}"
+    status = _device_status(row["device_id"])
+    if status in _OFFLINE_NAMES:
+        return 409, f"设备{_OFFLINE_NAMES[status]}，无法写值（点动与按钮已阻止，避免误操作）"
+    return 0, ""
+
+
+def _write_once(row: dict, value: Any, user: dict, ip: str, note: str = "") -> tuple[bool, str, Any]:
+    """真正下发一次并落审计，返回 (是否成功, 消息, 回读值)。"""
+    tag_id = row["id"]
+    dev = db.one("SELECT name FROM devices WHERE id=?", (row["device_id"],)) or {}
+    vtxt = _val_txt(row, value)
+    base = dict(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
+                device_name=dev.get("name", ""), value=vtxt, ip=ip)
+    try:
+        back = engine.write_tag_value(_tag_out(row), value)
+    except (DriverError, TagError) as exc:
+        db.oplog(ok=False, message=(note + str(exc)).strip(), **base)
+        return False, str(exc), None
+    except Exception as exc:                # noqa: BLE001
+        msg = f"写入失败：{type(exc).__name__}: {exc}"
+        db.oplog(ok=False, message=(note + msg).strip(), **base)
+        return False, msg, None
+    msg = "下发成功" if back is None else f"下发成功，回读 {_val_txt(row, back)}"
+    db.oplog(ok=True, message=(note + msg).strip(), **base)
+    return True, msg, back
+
+
+_PULSE_TIMERS: dict[int, threading.Timer] = {}
+_PULSE_LOCK = threading.Lock()
+
+
+def _cancel_pulse(tag_id: int) -> None:
+    with _PULSE_LOCK:
+        timer = _PULSE_TIMERS.pop(tag_id, None)
+    if timer:
+        timer.cancel()
+
+
 @router.post("/tags/{tag_id}/write")
 def write_tag(tag_id: int, body: WriteIn, request: Request, user: dict = Depends(current_user)):
     row = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
@@ -552,31 +635,53 @@ def write_tag(tag_id: int, body: WriteIn, request: Request, user: dict = Depends
         db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, value=vtxt,
                  ok=False, message="点位不存在", ip=ip)
         raise HTTPException(status_code=404, detail="点位不存在")
-    dev = db.one("SELECT name FROM devices WHERE id=?", (row["device_id"],)) or {}
-    if not row["writable"]:
+    code, reason = _write_block_reason(row, user)
+    if code:
         db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
-                 device_name=dev.get("name", ""), value=vtxt, ok=False,
-                 message="该点位未开启写入权限", ip=ip)
-        raise HTTPException(status_code=400, detail="该点位未开启写入权限")
-    try:
-        back = engine.write_tag_value(_tag_out(row), body.value)
-    except (DriverError, TagError) as exc:
-        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
-                 device_name=dev.get("name", ""), value=vtxt, ok=False,
-                 message=str(exc), ip=ip)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:                # noqa: BLE001
-        # 驱动内部异常也要落审计并给出可读提示，不能只返回 500
-        msg = f"{type(exc).__name__}: {exc}"
-        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
-                 device_name=dev.get("name", ""), value=vtxt, ok=False,
-                 message=msg, ip=ip)
-        raise HTTPException(status_code=400, detail=f"写入失败：{msg}") from exc
-    msg = "下发成功" if back is None else f"下发成功，回读 {_val_txt(row, back)}"
-    db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
-             device_name=dev.get("name", ""), value=vtxt, ok=True,
-             message=msg, ip=ip)
+                 value=vtxt, ok=False, message=reason, ip=ip)
+        raise HTTPException(status_code=code, detail=reason)
+    _cancel_pulse(tag_id)                   # 手动写值覆盖未完成的点动，避免被定时复位
+    ok, msg, back = _write_once(row, body.value, user, ip)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
     return {"ok": True, "readback": back}
+
+
+@router.post("/tags/{tag_id}/pulse")
+def pulse_tag(tag_id: int, body: PulseIn, request: Request, user: dict = Depends(current_user)):
+    """点动写值：立刻写 value，ms 后自动写 0。值只允许布尔/数字，ms 限 100–10000。"""
+    row = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
+    ip = _client_ip(request)
+    if not row:
+        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, value=str(body.value),
+                 ok=False, message="点位不存在", ip=ip)
+        raise HTTPException(status_code=404, detail="点位不存在")
+    code, reason = _write_block_reason(row, user)
+    if code:
+        db.oplog(kind="write", username=user.get("u", ""), tag_id=tag_id, tag_name=row["name"],
+                 value=str(body.value), ok=False, message=reason, ip=ip)
+        raise HTTPException(status_code=code, detail=reason)
+    ms = max(100, min(int(body.ms or 800), 10000))
+    _cancel_pulse(tag_id)
+    ok, msg, back = _write_once(row, body.value, user, ip, note=f"点动（{ms}ms 后自动复位）：")
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+
+    def _reset() -> None:
+        try:
+            fresh = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
+            if fresh:
+                _write_once(fresh, 0, user, ip, note="点动自动复位：")
+        finally:
+            with _PULSE_LOCK:
+                _PULSE_TIMERS.pop(tag_id, None)
+
+    timer = threading.Timer(ms / 1000.0, _reset)
+    timer.daemon = True
+    with _PULSE_LOCK:
+        _PULSE_TIMERS[tag_id] = timer
+    timer.start()
+    return {"ok": True, "ms": ms, "readback": back}
 
 
 # ------------------------------------------------------------------ 大屏与组件
@@ -1079,7 +1184,8 @@ def restore(body: dict, user: dict = Depends(require_config)):
             continue
         new_id = db.execute(
             f"INSERT INTO tags(device_id,{','.join(TAG_COLUMNS)}) VALUES({','.join(['?'] * (len(TAG_COLUMNS) + 1))})",
-            [new_dev] + [tag.get(c) for c in TAG_COLUMNS],
+            [new_dev] + [(_clean_roles(tag.get(c)) if c == "write_roles" else tag.get(c))
+                         for c in TAG_COLUMNS],
         )
         tag_map[tag.get("id")] = new_id
     for widget in body.get("widgets", []):

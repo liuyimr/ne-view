@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS tags (
     unit TEXT DEFAULT '',
     length INTEGER DEFAULT 0,
     writable INTEGER DEFAULT 0,
+    write_roles TEXT DEFAULT '',
     record INTEGER DEFAULT 1,
     sim TEXT DEFAULT '',
     alarm_enabled INTEGER DEFAULT 1,

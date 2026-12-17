@@ -49,9 +49,10 @@
         /* 写值 / 登录 */
         authToken: localStorage.getItem('ne_screen_token') || '',
         authUser: localStorage.getItem('ne_screen_user') || '',
+        authRole: localStorage.getItem('ne_screen_role') || '',
         showLogin: false, loginBusy: false, loginErr: '',
         loginForm: { username: 'admin', password: '', remember: true },
-        pendingTag: null,
+        pendingTag: null, pendingThen: null,
         writeDlg: { open: false, tag: null, value: '', busy: false, msg: '', state: '' },
         toasts: [], toastSeq: 0
       };
@@ -268,6 +269,209 @@
         return t && t.writable ? t : null;
       },
       ctrlTags(w) { return (w.tags || []).map((id) => this.tagOf(id)).filter((t) => t && t.writable); },
+
+      /* ---------------- 操作元件：写权限 / 在线判断 ---------------- */
+      devOfTag(t) { return t ? this.devices.find((d) => d.id === t.device_id) : null; },
+      devOnline(t) {
+        const d = this.devOfTag(t);
+        const st = d ? (this.devState[d.id] || {}).status : 'offline';
+        return st === 'online';
+      },
+      roleAllowed(t) {
+        if (!t) return false;
+        if (this.authRole === 'admin') return true;
+        const allow = String(t.write_roles || '').split(',').filter(Boolean);
+        return !allow.length || allow.includes(this.authRole);
+      },
+      canWrite(t) { return !!(t && t.writable && this.devOnline(t) && this.roleAllowed(t)); },
+      writeDenyReason(t) {
+        if (!t) return '未绑定点位';
+        if (!t.writable) return '该点位未开启写入权限';
+        if (!this.devOnline(t)) return '设备离线，暂不能写值';
+        if (!this.roleAllowed(t)) return '当前账号没有该点位的写权限';
+        return '';
+      },
+      /* 统一入口：未登录先弹登录，登录后再回到原动作 */
+      ensureWritable(t, then) {
+        const deny = this.writeDenyReason(t);
+        if (deny) { this.toast(deny, 'err'); return false; }
+        if (!this.authToken) {
+          this.pendingTag = t;
+          this.pendingThen = then || null;
+          this.openLogin();
+          return false;
+        }
+        return true;
+      },
+      confirmBox(text) {
+        return window.confirm(text);
+      },
+      async sendWrite(t, value) {
+        const res = await fetch(`/api/tags/${t.id}/write`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.authToken },
+          body: JSON.stringify({ value })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          this.authToken = '';
+          localStorage.removeItem('ne_screen_token');
+          throw new Error('登录已过期，请重新登录');
+        }
+        if (!res.ok) throw new Error(data.detail || '写入失败');
+        return data;
+      },
+      async sendPulse(t, value, ms) {
+        const res = await fetch(`/api/tags/${t.id}/pulse`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.authToken },
+          body: JSON.stringify({ value, ms })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          this.authToken = '';
+          localStorage.removeItem('ne_screen_token');
+          throw new Error('登录已过期，请重新登录');
+        }
+        if (!res.ok) throw new Error(data.detail || '点动失败');
+        return data;
+      },
+      async doWrite(t, value, okText) {
+        try {
+          await this.sendWrite(t, value);
+          this.toast(okText || `${t.name} 已下发`, 'ok');
+        } catch (e) {
+          this.toast(e.message || '写入失败', 'err');
+        }
+      },
+      async doPulse(t, value, ms, okText) {
+        try {
+          await this.sendPulse(t, value, ms);
+          this.toast(okText || `${t.name} 点动 ${ms}ms`, 'ok');
+        } catch (e) {
+          this.toast(e.message || '点动失败', 'err');
+        }
+      },
+      /* ---------------- 操作元件：按钮 / 指示灯 / 设备面板 ---------------- */
+      btnTag(w) { return this.tagOf((w.tags || [])[0]); },
+      btnVal(w) { const t = this.btnTag(w); return t ? this.valOf(t.id) : undefined; },
+      btnOn(w) {
+        const v = this.btnVal(w);
+        return v === true || v === 1 || v === '1' || v === 'on';
+      },
+      btnText(w) {
+        const o = w.options || {};
+        if (o.action === 'on') return o.text || o.on_text || '启动';
+        if (o.action === 'off') return o.text || o.off_text || '停止';
+        if (o.action === 'pulse') return o.text || '点动';
+        if (o.action === 'set') return o.text || '设定值…';
+        return this.btnOn(w) ? (o.on_text || '停止') : (o.off_text || '启动');
+      },
+      btnIcon(w) {
+        const a = (w.options || {}).action || 'toggle';
+        if (a === 'pulse') return '⟳';
+        if (a === 'set') return '✎';
+        if (a === 'on') return '▶';
+        if (a === 'off') return '■';
+        return this.btnOn(w) ? '■' : '▶';
+      },
+      btnStyle(w) {
+        const o = w.options || {};
+        const c = o.color || '#22d3ee';
+        const t = this.btnTag(w);
+        const dis = !this.canWrite(t);
+        return {
+          '--btn': c,
+          borderColor: this.rgba(c, dis ? 0.18 : 0.5),
+          background: `linear-gradient(180deg, ${this.rgba(c, dis ? 0.06 : 0.2)}, ${this.rgba(c, 0.04)})`,
+          color: dis ? 'rgba(203,213,225,.5)' : '#e8f4ff',
+          cursor: dis ? 'not-allowed' : 'pointer'
+        };
+      },
+      btnTitle(w) {
+        const t = this.btnTag(w);
+        return this.writeDenyReason(t) || (this.authToken ? '点击下发' : '点击后需登录');
+      },
+      async pressButton(w) {
+        const t = this.btnTag(w);
+        if (!t) { this.toast('按钮未绑定点位', 'err'); return; }
+        if (!this.ensureWritable(t, () => this.pressButton(w))) return;
+        const o = w.options || {};
+        const action = o.action || 'toggle';
+        let value = 1, ms = Number(o.pulse_ms) || 800;
+        if (action === 'toggle') value = this.btnOn(w) ? 0 : 1;
+        else if (action === 'off') value = 0;
+        else if (action === 'set') { this.openWrite(t); return; }
+        const txt = action === 'toggle' ? (value ? (o.on_text || '启动') : (o.off_text || '停止')) : this.btnText(w);
+        if (o.confirm !== false && action !== 'pulse') {
+          const q = (o.confirm_text || `确认对「${t.name}」执行 ${txt} 吗？`).replace('{name}', t.name);
+          if (!this.confirmBox(q)) return;
+        }
+        if (action === 'pulse') await this.doPulse(t, value, ms, `${t.name} 点动`);
+        else await this.doWrite(t, value, `${t.name} → ${value ? '开' : '关'}`);
+      },
+      lampTag(w) { return this.tagOf((w.tags || [])[0]); },
+      lampOf(w) {
+        const t = this.lampTag(w);
+        const o = w.options || {};
+        const states = Array.isArray(o.states) && o.states.length ? o.states
+          : [{ v: 0, text: '停止', color: '#64748b' }, { v: 1, text: '运行', color: '#22c55e' }];
+        const v = t ? this.valOf(t.id) : undefined;
+        const bad = t ? this.quality(t.id) === 'bad' : true;
+        let hit = null;
+        if (!bad && v !== undefined) {
+          const num = Number(v);
+          hit = states.find((s) => String(s.v) === String(v) || (!Number.isNaN(num) && Number(s.v) === num));
+        }
+        return {
+          tag: t, bad, states,
+          text: bad ? '通讯异常' : (hit ? hit.text : this.fmt(v, t && t.decimals)),
+          color: bad ? '#475569' : (hit ? (hit.color || '#22d3ee') : '#22d3ee'),
+          blink: !bad && !!(o.blink && hit && hit.blink !== false && String(hit.v) !== '0')
+        };
+      },
+      fpSlot(w, key) { return this.tagOf((((w.options || {}).slots) || {})[key]); },
+      /* 面板上的运行/故障灯：故障点支持常闭（fault_nc），现场急停/故障回路多为常闭 */
+      fpLamp(w, key) {
+        const t = this.fpSlot(w, key);
+        if (!t) return { text: '未绑定', color: '#475569', blink: false };
+        const o = w.options || {};
+        const v = this.valOf(t.id);
+        const bad = this.quality(t.id) === 'bad';
+        let on = v === true || v === 1 || v === '1' || v === 'on';
+        if (key === 'fault' && o.fault_nc) on = !on;
+        if (bad) return { text: '通讯异常', color: '#475569', blink: false };
+        if (key === 'fault') {
+          return { text: on ? '故障' : '正常', color: on ? '#f43f5e' : '#22c55e', blink: on };
+        }
+        return { text: on ? '运行' : '停止', color: on ? '#22c55e' : '#64748b', blink: false };
+      },
+      fpMode(w) {
+        const t = this.fpSlot(w, 'mode');
+        if (!t) return '';
+        const v = this.valOf(t.id);
+        const on = v === true || v === 1 || v === '1';
+        return `${t.name}：${on ? '自动' : '手动'}`;
+      },
+      fpVal(w, key) {
+        const t = this.fpSlot(w, key);
+        if (!t) return '--';
+        const v = this.valOf(t.id);
+        if (v === undefined) return '--';
+        return `${this.fmt(v, t.decimals ?? 0)}${t.unit || ''}`;
+      },
+      async fpPress(w, key) {
+        const t = this.fpSlot(w, key);
+        if (!t) { this.toast('该按钮未绑定点位', 'err'); return; }
+        if (!this.ensureWritable(t, () => this.fpPress(w, key))) return;
+        const o = w.options || {};
+        const label = { start: '启动', stop: '停止', reset: '复位' }[key] || key;
+        if (o.confirm !== false) {
+          const q = (o.confirm_text || `确认对「${t.name}」执行 ${label} 吗？`).replace('{name}', t.name);
+          if (!this.confirmBox(q)) return;
+        }
+        await this.doPulse(t, 1, Number(o.pulse_ms) || 800, `${t.name}：${label}指令已下发`);
+      },
       toast(msg, type) {
         const id = ++this.toastSeq;
         this.toasts.push({ id, msg, type: type || '' });
@@ -296,13 +500,18 @@
           if (!res.ok) throw new Error(data.detail || '登录失败');
           this.authToken = data.token;
           this.authUser = data.username;
+          this.authRole = data.role || '';
           localStorage.setItem('ne_screen_token', data.token);
           localStorage.setItem('ne_screen_user', data.username);
+          localStorage.setItem('ne_screen_role', this.authRole);
           this.showLogin = false;
-          this.toast(`已登录：${data.username}，可下发写值`, 'ok');
-          const tag = this.pendingTag;
+          const rn = { admin: '管理员', engineer: '工程师', operator: '操作员' }[this.authRole] || this.authRole;
+          this.toast(`已登录：${data.username}${rn ? '（' + rn + '）' : ''}，可下发写值`, 'ok');
+          const tag = this.pendingTag, then = this.pendingThen;
           this.pendingTag = null;
-          if (tag) this.openWrite(tag);
+          this.pendingThen = null;
+          if (then) then();
+          else if (tag) this.openWrite(tag);
         } catch (e) {
           this.loginErr = e.message || '登录失败';
         } finally {
@@ -312,8 +521,10 @@
       logout() {
         this.authToken = '';
         this.authUser = '';
+        this.authRole = '';
         localStorage.removeItem('ne_screen_token');
         localStorage.removeItem('ne_screen_user');
+        localStorage.removeItem('ne_screen_role');
         this.toast('已退出，大屏恢复只读', '');
       },
       requireAuth(tag) {
@@ -323,8 +534,8 @@
         return false;
       },
       askWrite(tag) {
-        if (!tag || !tag.writable) return;
-        if (!this.requireAuth(tag)) return;
+        if (!tag) return;
+        if (!this.ensureWritable(tag, () => this.openWrite(tag))) return;
         this.openWrite(tag);
       },
       openWrite(tag) {
@@ -400,26 +611,15 @@
           dlg.busy = false;
         }
       },
-      async toggleBool(t) {
-        if (!this.requireAuth(t)) return;
+      async toggleBool(t, w) {
+        if (!this.ensureWritable(t, () => this.toggleBool(t, w))) return;
         const target = !(this.valOf(t.id) === true || this.valOf(t.id) === 1);
-        try {
-          const res = await fetch(`/api/tags/${t.id}/write`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.authToken },
-            body: JSON.stringify({ value: target })
-          });
-          const data = await res.json().catch(() => ({}));
-          if (res.status === 401) {
-            this.authToken = '';
-            localStorage.removeItem('ne_screen_token');
-            throw new Error('登录已过期，请重新登录');
-          }
-          if (!res.ok) throw new Error(data.detail || '写入失败');
-          this.toast(`${t.name} → ${target ? '运行' : '停止'}`, 'ok');
-        } catch (e) {
-          this.toast(e.message || '写入失败', 'err');
+        const o = (w && w.options) || {};
+        if (o.confirm === true) {
+          const q = (o.confirm_text || `确认将「${t.name}」切换为 ${target ? '运行' : '停止'} 吗？`).replace('{name}', t.name);
+          if (!this.confirmBox(q)) return;
         }
+        await this.doWrite(t, target, `${t.name} → ${target ? '运行' : '停止'}`);
       },
 
       /* ---------------- 图表配置 ---------------- */
@@ -700,12 +900,16 @@
           if (!r.ok) throw new Error('expired');
           const me = await r.json();
           this.authUser = me.username;
+          this.authRole = me.role || '';
           localStorage.setItem('ne_screen_user', me.username);
+          localStorage.setItem('ne_screen_role', this.authRole);
         } catch (e) {
           this.authToken = '';
           this.authUser = '';
+          this.authRole = '';
           localStorage.removeItem('ne_screen_token');
           localStorage.removeItem('ne_screen_user');
+          localStorage.removeItem('ne_screen_role');
         }
       },
 

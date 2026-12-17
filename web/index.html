@@ -60,6 +60,57 @@
     color:#bfe9ff; background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.3);
   }
   .btn-mini:hover { background:rgba(56,189,248,.22); }
+  .sw:disabled { opacity:.4; cursor:not-allowed; }
+  .ctl-row.off .ctl-name, .ctl-row.off .ctl-val { opacity:.55; }
+
+  /* ---------- 操作元件：按钮 ---------- */
+  .btn-w {
+    height:100%; box-sizing:border-box; border:1px solid rgba(56,189,248,.4); border-radius:10px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px;
+    transition:.16s; user-select:none; overflow:hidden; position:relative;
+  }
+  .btn-w:hover { filter:brightness(1.12); }
+  .btn-w:active { transform:translateY(1px) scale(.995); }
+  .btn-w .btn-ic { font-size:calc(var(--btn-fs, 26px) * 0.82); line-height:1; opacity:.9; }
+  .btn-w .btn-tx { font-size:var(--btn-fs, 26px); font-weight:700; letter-spacing:2px; }
+  .btn-w .btn-st { font-size:11px; color:#8fb0d4; letter-spacing:1px; }
+
+  /* ---------- 操作元件：指示灯 ---------- */
+  .lamp-w { height:100%; display:flex; align-items:center; justify-content:center; gap:14px; padding:0 14px; box-sizing:border-box; }
+  .lamp-dot {
+    width:var(--lamp, 34px); height:var(--lamp, 34px); border-radius:50%; flex:none;
+    background:#475569; box-shadow:0 0 0 4px rgba(148,163,184,.12); transition:.2s;
+  }
+  .lamp-dot.blink { animation:lampBlink 1s steps(2, start) infinite; }
+  @keyframes lampBlink { 50% { filter:brightness(.35); } }
+  .lamp-tx { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .lamp-tx b { font-size:var(--lamp-fs, 22px); color:#eafcff; font-weight:600; }
+  .lamp-tx em { font-size:11px; color:#7d97b8; font-style:normal; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .lamp-tx i { font-size:10px; color:#5f7d9e; font-style:normal; }
+
+  /* ---------- 操作元件：设备面板 ---------- */
+  .fp-w { height:100%; box-sizing:border-box; padding:10px 14px; display:flex; flex-direction:column; gap:8px; }
+  .fp-hd { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+  .fp-hd b { font-size:15px; color:#eafcff; letter-spacing:.5px; }
+  .fp-hd em { font-size:11px; color:#7d97b8; font-style:normal; }
+  .fp-lamps { display:flex; gap:16px; flex-wrap:wrap; }
+  .fp-lamp { display:flex; align-items:center; gap:7px; font-size:12px; color:#c7dcf0; }
+  .fp-lamp i { width:12px; height:12px; border-radius:50%; background:#475569; display:inline-block; }
+  .fp-lamp i.blink { animation:lampBlink 1s steps(2, start) infinite; }
+  .fp-vals { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:11px; color:#7d97b8; }
+  .fp-vals b { color:#c7dcf0; font-weight:600; margin-left:4px; }
+  .fp-btns { margin-top:auto; display:flex; gap:8px; flex-wrap:wrap; }
+  .fp-btn {
+    flex:1 1 0; min-width:64px; height:34px; border-radius:8px; cursor:pointer; font-family:inherit;
+    font-size:13px; letter-spacing:1px; border:1px solid rgba(56,189,248,.35);
+    background:rgba(56,189,248,.12); color:#d7f2ff; transition:.16s;
+  }
+  .fp-btn:hover { background:rgba(56,189,248,.24); }
+  .fp-btn.stop { border-color:rgba(244,63,94,.4); background:rgba(244,63,94,.12); color:#ffd9df; }
+  .fp-btn.stop:hover { background:rgba(244,63,94,.24); }
+  .fp-btn.reset { border-color:rgba(167,139,250,.4); background:rgba(167,139,250,.12); color:#e5dcff; }
+  .fp-btn:disabled { opacity:.4; cursor:not-allowed; }
+  .fp-empty { color:#5f7d9e; font-size:12px; }
 
   /* ---------- 弹层 ---------- */
   .mk {
@@ -279,13 +330,54 @@
 
     <main class="grid">
       <section v-for="w in visibleWidgets" :key="w.id" class="panel"
-               :class="{ 'no-frame': w.type === 'text', blink: ruleOf(w) && ruleOf(w).blink }"
+               :class="{ 'no-frame': ['text','button','lamp'].includes(w.type), blink: ruleOf(w) && ruleOf(w).blink }"
                :style="panelStyle(w)"
                :data-writable="writableTagOf(w) ? '1' : '0'"
                @click="writableTagOf(w) && askWrite(writableTagOf(w))">
 
+        <!-- 操作按钮 -->
+        <div v-if="w.type === 'button'" class="btn-w" :style="Object.assign(btnStyle(w), { '--btn-fs': Math.round(Math.min(40, Math.max(14, (Number(w.px_h) || 120) * 0.24))) + 'px' })"
+             :title="btnTitle(w)" @click.stop="pressButton(w)">
+          <span class="btn-ic">{{ btnIcon(w) }}</span>
+          <span class="btn-tx">{{ btnText(w) }}</span>
+          <span class="btn-st">{{ btnTag(w) ? btnTag(w).name : '未绑定点位' }}</span>
+        </div>
+
+        <!-- 指示灯 -->
+        <div v-else-if="w.type === 'lamp'" class="lamp-w" :title="lampOf(w).tag ? lampOf(w).tag.address : ''">
+          <span class="lamp-dot" :class="{ blink: lampOf(w).blink }"
+                :style="{ background: lampOf(w).color, boxShadow: `0 0 0 4px ${rgba(lampOf(w).color, .16)}, 0 0 18px ${rgba(lampOf(w).color, .55)}`,
+                          '--lamp': Math.round(Math.min(52, Math.max(18, (Number(w.px_h) || 110) * 0.3))) + 'px' }"></span>
+          <div class="lamp-tx" :style="{ '--lamp-fs': Math.round(Math.min(30, Math.max(14, (Number(w.px_h) || 110) * 0.19))) + 'px' }">
+            <b>{{ lampOf(w).text }}</b>
+            <em>{{ w.title || (lampOf(w).tag ? lampOf(w).tag.name : '未绑定点位') }}</em>
+            <i v-if="lampOf(w).tag">{{ lampOf(w).tag.address }}</i>
+          </div>
+        </div>
+
+        <!-- 设备面板 -->
+        <div v-else-if="w.type === 'faceplate'" class="fp-w">
+          <div class="fp-hd"><b>{{ w.title || (fpSlot(w, 'run') ? fpSlot(w, 'run').name : '设备') }}</b><em>{{ fpMode(w) }}</em></div>
+          <div class="fp-lamps">
+            <span class="fp-lamp"><i :class="{ blink: fpLamp(w, 'run').blink }"
+                  :style="{ background: fpLamp(w, 'run').color, boxShadow: `0 0 10px ${rgba(fpLamp(w, 'run').color, .6)}` }"></i>运行：{{ fpLamp(w, 'run').text }}</span>
+            <span class="fp-lamp"><i :class="{ blink: fpLamp(w, 'fault').blink }"
+                  :style="{ background: fpLamp(w, 'fault').color, boxShadow: `0 0 10px ${rgba(fpLamp(w, 'fault').color, .6)}` }"></i>故障：{{ fpLamp(w, 'fault').text }}</span>
+          </div>
+          <div class="fp-vals" v-if="fpSlot(w, 'run') || fpSlot(w, 'fault')">
+            <span v-if="fpSlot(w, 'run')">{{ fpSlot(w, 'run').name }} <b>{{ fpVal(w, 'run') }}</b></span>
+            <span v-if="fpSlot(w, 'fault')">{{ fpSlot(w, 'fault').name }} <b>{{ fpVal(w, 'fault') }}</b></span>
+          </div>
+          <div class="fp-btns">
+            <button class="fp-btn" :disabled="!canWrite(fpSlot(w, 'start'))" @click.stop="fpPress(w, 'start')">启动</button>
+            <button class="fp-btn stop" :disabled="!canWrite(fpSlot(w, 'stop'))" @click.stop="fpPress(w, 'stop')">停止</button>
+            <button v-if="fpSlot(w, 'reset')" class="fp-btn reset"
+                    :disabled="!canWrite(fpSlot(w, 'reset'))" @click.stop="fpPress(w, 'reset')">复位</button>
+          </div>
+        </div>
+
         <!-- 纯文字 -->
-        <div v-if="w.type === 'text'" class="txt-w">
+        <div v-else-if="w.type === 'text'" class="txt-w">
           <div class="txt-main" :style="{ fontSize: (w.options.font || 34) + 'px', color: w.options.color || '#eafcff' }">{{ w.title }}</div>
           <div v-if="w.subtitle" class="txt-sub">{{ w.subtitle }}</div>
         </div>
@@ -340,13 +432,13 @@
             <!-- 点位控制：可写点位的开关 / 设定 -->
             <div v-else-if="w.type === 'control'" class="ctl-list">
               <div v-if="!ctrlTags(w).length" class="empty">该组件还没有绑定“可写”点位</div>
-              <div v-for="t in ctrlTags(w).slice(0, ctrlRows(w))" :key="t.id" class="ctl-row">
+              <div v-for="t in ctrlTags(w).slice(0, ctrlRows(w))" :key="t.id" class="ctl-row" :class="{ off: !canWrite(t) }">
                 <div class="ctl-name">{{ t.name }}<em>{{ deviceName(t.device_id) }} · {{ t.address }}</em></div>
                 <div class="ctl-val">{{ fmt(valOf(t.id), t.decimals ?? 0) }}<span>{{ t.unit }}</span></div>
-                <div class="ctl-act">
+                <div class="ctl-act" :title="writeDenyReason(t)">
                   <button v-if="isBoolTag(t)" class="sw" :class="{ on: valOf(t.id) === true || valOf(t.id) === 1 }"
-                          @click.stop="toggleBool(t)"><i></i></button>
-                  <button v-else class="btn-mini" @click.stop="askWrite(t)">设定</button>
+                          :disabled="!canWrite(t)" @click.stop="toggleBool(t, w)"><i></i></button>
+                  <button v-else class="btn-mini" :disabled="!canWrite(t)" @click.stop="askWrite(t)">设定</button>
                 </div>
               </div>
             </div>
