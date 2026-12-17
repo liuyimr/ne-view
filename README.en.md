@@ -17,6 +17,7 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 - **Copy and run**: the portable package ships its own Python runtime. Double-click `start.bat` — nothing to install, no internet needed.
 - **Drag and draw**: a real 1920×1080 canvas, drag widgets from the library, resize with 8 handles, snapping guides, undo/redo, multi-screen paging and auto-rotation — plus layers, groups, locking and multi-select alignment.
 - **Start from a template**: pump station / compressed air / power & energy screens, generated in one click with tags auto-matched by unit and name.
+- **Screen wizard**: scene → devices → binding preview → whole screen in three steps; an AI-written screen spec can also be validated and imported (no API key, no network).
 - **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back).
 - **See problems early**: threshold rules colour or blink a widget, an optional alarm sound, and a phone-friendly portrait view for on-call duty.
 - **No address memorising**: when adding a tag, click the `?` next to the address field to see the address formats for that driver (`40001` / `DB1.DBD0` / `D100` / `ns=2;s=...`), pick one and it is filled in — with the usual field pitfalls listed.
@@ -58,6 +59,7 @@ python backend/run.py 8000
 | --- | --- | --- |
 | Dashboard | `/` | viewer, `?screen=2` for the second screen |
 | Editor | `/editor` | drag-and-drop layout editor |
+| Screen wizard | `/wizard` | three-step screen builder, or paste an AI-generated spec |
 | Admin | `/admin` | devices, tags, alarms, audit log, settings |
 | Health | `/health` | liveness probe |
 
@@ -107,6 +109,26 @@ cd backend
 ```
 
 ## 4. Editor and multi-screen
+
+### Screen wizard (`/wizard`)
+
+Three steps: **pick a scene → pick data sources → confirm**. Binding only looks at the devices you tick, and every widget shows which tag it landed on.
+
+1. Pick a template (pump / compressed air / power / blank) and fill in the screen name, title and subtitle;
+2. Tick the devices to show (none ticked = all devices); the right panel lists bound tags and what is still unmatched;
+3. Preview the full 1920×1080 layout, then hit **Generate** — the editor opens with the screen ready.
+
+![Wizard - pick a scene](docs/images/向导-选场景.jpg)
+
+![Wizard - binding preview](docs/images/向导-绑定预览.jpg)
+
+![Wizard - confirm](docs/images/向导-确认生成.jpg)
+
+The **Paste JSON** tab turns a screen spec into a screen: copy the built-in prompt (it already contains your tag list), paste it into any LLM (Doubao, DeepSeek, ChatGPT, local Ollama — your choice), then paste the JSON back. **No API key, no outbound network.** Widget types are whitelisted, coordinates are clamped, tags can be referenced by name or ID, and bad input is reported instead of saved.
+
+![Wizard - paste JSON](docs/images/向导-粘贴JSON.jpg)
+
+API: `POST /api/wizard/preview`, `POST /api/wizard/create`, `POST /api/screens/from-spec` (`dry_run` validates only), `GET /api/wizard/ai-prompt`.
 
 ![Editor](docs/images/编辑器.png)
 

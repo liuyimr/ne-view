@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import db, engine, templates
+from . import db, engine, templates, wizard
 from .config import DB_PATH, TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
 from .drivers.addr import normalize_siemens
@@ -181,6 +181,20 @@ class PulseIn(BaseModel):
     """点动：先写 value，ms 毫秒后自动写 0，由服务端执行，浏览器关掉也不会卡在 1。"""
     value: Any = 1
     ms: int = 800
+
+
+class WizardIn(BaseModel):
+    template_id: str
+    device_ids: list[int] = []
+    name: str = ""
+    title: str = ""
+    subtitle: str | None = None
+
+
+class SpecIn(BaseModel):
+    spec: dict
+    device_ids: list[int] = []
+    dry_run: bool = False
 
 
 class LayoutIn(BaseModel):
@@ -1113,6 +1127,45 @@ def screen_from_template(body: TemplateIn, user: dict = Depends(require_config))
     db.oplog(kind="config", username=user["u"], ok=True,
              message=f"按模板「{tpl['name']}」新建屏幕 {sid}（绑定 {bound}/{total} 个组件）")
     return {"id": sid, "bound": bound, "total": total}
+
+
+# ------------------------------------------------------------------ 建屏向导 / 屏幕规格
+@router.post("/wizard/preview")
+def wizard_preview(body: WizardIn, user: dict = Depends(require_config)):
+    try:
+        return wizard.preview(body.template_id, body.device_ids or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/wizard/create")
+def wizard_create(body: WizardIn, user: dict = Depends(require_config)):
+    try:
+        return wizard.create_from_template(body.template_id, body.device_ids or None,
+                                           body.name, body.title, body.subtitle, user["u"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/screens/from-spec")
+def screen_from_spec(body: SpecIn, user: dict = Depends(require_config)):
+    """按「屏幕规格 JSON」建屏；dry_run=true 只校验并返回统计，不落库。"""
+    try:
+        if body.dry_run:
+            data = wizard.normalize_spec(body.spec, body.device_ids or None)
+            bound = sum(1 for w in data["widgets"] if w["tag_ids"])
+            return {"ok": True, "dry_run": True, "screen": data["screen"],
+                    "widgets": len(data["widgets"]), "bound": bound, "warnings": data["warnings"]}
+        return wizard.create_from_spec(body.spec, user["u"], body.device_ids or None)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/wizard/ai-prompt")
+def wizard_ai_prompt(scene: str = "", device_id: list[int] = Query(default=[]),
+                     user: dict = Depends(require_config)):
+    """返回可直接粘贴给任意大模型的提示词（内置当前点位表），不保存、不使用任何 Key。"""
+    return wizard.ai_prompt(device_id or None, scene)
 
 
 # ------------------------------------------------------------------ 系统

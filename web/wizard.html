@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NE 数据大屏 · 建屏向导</title>
+<link rel="icon" type="image/svg+xml" href="/img/favicon.svg">
+<link rel="stylesheet" href="/css/theme.css">
+<link rel="stylesheet" href="/css/wizard.css">
+<style>[v-cloak]{display:none}</style>
+</head>
+<body>
+<div id="app" v-cloak>
+
+  <!-- ================= 登录 ================= -->
+  <div v-if="!token" class="wg-login">
+    <div class="wg-login-box">
+      <div class="wg-brand"><span class="wg-plate"><img src="/img/logo.png" alt="NEWE" @error="logoOk=false"><b v-if="!logoOk">NE</b></span>
+        <div><strong>NE 数据大屏</strong><small>SCREEN WIZARD</small></div></div>
+      <h2>登录后使用建屏向导</h2>
+      <label>用户名</label>
+      <input v-model="login.username" placeholder="admin" @keyup.enter="doLogin">
+      <label>密码</label>
+      <input type="password" v-model="login.password" placeholder="••••••" @keyup.enter="doLogin">
+      <button class="wg-btn primary block" :disabled="logging" @click="doLogin">{{ logging ? '登录中…' : '登录' }}</button>
+      <p class="wg-hint">需要工程师或管理员角色。默认账号 admin ／ admin123。</p>
+    </div>
+  </div>
+
+  <template v-else>
+  <!-- ================= 顶栏 ================= -->
+  <header class="wg-hd">
+    <div class="wg-brand">
+      <span class="wg-plate"><img v-if="logoOk" src="/img/logo.png" alt="NEWE" @error="logoOk=false"><b v-else>NE</b></span>
+      <div><strong>建屏向导</strong><small>3 步生成一整块数据大屏</small></div>
+    </div>
+    <div class="wg-tabs">
+      <button :class="['wg-tab', { on: tab === 'guide' }]" @click="tab = 'guide'">向导建屏</button>
+      <button :class="['wg-tab', { on: tab === 'json' }]" @click="tab = 'json'">粘贴 JSON</button>
+    </div>
+    <div class="wg-acts">
+      <a class="wg-btn ghost" href="/admin?view=layout">返回后台</a>
+      <a class="wg-btn ghost" href="/editor" v-if="lastScreen">打开编辑器</a>
+    </div>
+  </header>
+
+  <!-- ================= 向导 ================= -->
+  <main v-if="tab === 'guide'" class="wg-main">
+    <ol class="wg-steps">
+      <li v-for="(s, i) in ['选场景', '选数据源', '确认生成']" :key="s"
+          :class="['wg-step', { on: step === i + 1, done: step > i + 1 }]">
+        <span>{{ step > i + 1 ? '✓' : i + 1 }}</span>{{ s }}
+      </li>
+    </ol>
+
+    <!-- 步骤 1 -->
+    <section v-if="step === 1" class="wg-panel">
+      <h3>先选一个场景模板</h3>
+      <p class="wg-sub">模板决定组件数量和布局；数据源与点位在下一步选，没绑定成功的组件可以进编辑器手动绑。</p>
+      <div class="wg-tpls">
+        <button v-for="t in tpls" :key="t.id" :class="['wg-tpl', { on: form.template_id === t.id }]" @click="pickTemplate(t)">
+          <span class="wg-tpl-ic" v-html="tplIcon(t.id)"></span>
+          <b>{{ t.name }}</b>
+          <em>{{ t.title }}</em>
+          <small>{{ t.desc }}</small>
+          <span class="wg-tpl-meta">{{ t.widgets }} 个组件</span>
+        </button>
+        <button :class="['wg-tpl', { on: form.template_id === 'blank' }]" @click="pickBlank">
+          <span class="wg-tpl-ic" v-html="tplIcon('blank')"></span>
+          <b>空白大屏</b><em>从零拖拽</em>
+          <small>只建屏幕不生成组件，适合完全自定义。</small>
+          <span class="wg-tpl-meta">0 个组件</span>
+        </button>
+      </div>
+      <div class="wg-grid3">
+        <label>屏幕名称（后台列表里显示）<input v-model="form.name" placeholder="例如 1# 泵站"></label>
+        <label>大屏标题<input v-model="form.title" placeholder="例如 智慧泵站监控中心"></label>
+        <label>英文副标题<input v-model="form.subtitle" placeholder="PUMP STATION MONITOR"></label>
+      </div>
+      <div class="wg-foot">
+        <button class="wg-btn primary" :disabled="!form.template_id" @click="toStep2">下一步：选数据源</button>
+      </div>
+    </section>
+
+    <!-- 步骤 2 -->
+    <section v-if="step === 2" class="wg-panel">
+      <div class="wg-split">
+        <div class="wg-side">
+          <h3>选择数据源</h3>
+          <p class="wg-sub">勾选要上屏的设备，绑定只会用这些设备的点位。不勾等于全部设备。</p>
+          <div class="wg-devs">
+            <label v-for="d in devices" :key="d.id" :class="['wg-dev', { on: picked.includes(d.id) }]">
+              <input type="checkbox" :value="d.id" v-model="picked">
+              <span class="wg-dot" :class="d.status"></span>
+              <b>{{ d.name }}</b>
+              <small>{{ d.protocol }} · {{ d.tag_count }} 个点位 · {{ statusText(d.status) }}</small>
+            </label>
+            <p v-if="!devices.length" class="wg-empty">还没有设备，先到后台「设备管理」添加。</p>
+          </div>
+          <div class="wg-row">
+            <button class="wg-btn ghost sm" @click="picked = devices.map(d => d.id)">全选</button>
+            <button class="wg-btn ghost sm" @click="picked = []">清空（=全部）</button>
+          </div>
+        </div>
+        <div class="wg-side grow">
+          <div class="wg-prev-hd">
+            <h3>绑定预览</h3>
+            <span v-if="stats" class="wg-badge">{{ stats.bound }} / {{ stats.widgets }} 个组件已绑定 · 用到 {{ stats.tags_used }} 个点位</span>
+          </div>
+          <p class="wg-sub" v-if="form.template_id === 'blank'">空白大屏不需要绑定，直接下一步。</p>
+          <ul v-else class="wg-bind">
+            <li v-for="(w, i) in previewWidgets" :key="i">
+              <span class="wg-typ">{{ typLabel(w.type) }}</span>
+              <b>{{ w.title }}</b>
+              <span v-if="w.bound.length" class="wg-tags">
+                <i v-for="t in w.bound" :key="t.id">{{ t.name }}<em v-if="t.unit"> / {{ t.unit }}</em></i>
+              </span>
+              <span v-else class="wg-miss">未匹配{{ w.missing ? '（缺 ' + w.missing + ' 个）' : '' }}</span>
+            </li>
+          </ul>
+          <ul class="wg-warn" v-if="warnings.length"><li v-for="(m, i) in warnings" :key="i">{{ m }}</li></ul>
+        </div>
+      </div>
+      <div class="wg-foot">
+        <button class="wg-btn ghost" @click="step = 1">上一步</button>
+        <button class="wg-btn primary" :disabled="form.template_id !== 'blank' && !stats" @click="toStep3">下一步：确认生成</button>
+      </div>
+    </section>
+
+    <!-- 步骤 3 -->
+    <section v-if="step === 3" class="wg-panel">
+      <h3>确认画面</h3>
+      <p class="wg-sub">下面是按 1920×1080 缩放的布局预览。生成后可在编辑器里拖拽、改样式、补绑点位。</p>
+      <div class="wg-canvas">
+        <div class="wg-canvas-hd"><b>{{ form.title || '（未填标题）' }}</b><small>{{ form.subtitle }}</small></div>
+        <div class="wg-canvas-body">
+          <div v-for="(w, i) in previewWidgets" :key="i" class="wg-blk" :class="'t-' + w.type"
+               :style="blkStyle(w)" :title="w.title">
+            <span>{{ w.title }}</span>
+          </div>
+          <p v-if="!previewWidgets.length" class="wg-canvas-empty">空白大屏：生成后从组件库拖组件进来</p>
+        </div>
+      </div>
+      <div class="wg-sum">
+        <div><b>{{ form.template_id === 'blank' ? 0 : previewWidgets.length }}</b><small>组件</small></div>
+        <div><b>{{ stats ? stats.bound : 0 }}</b><small>已绑定点位</small></div>
+        <div><b>{{ picked.length || devices.length }}</b><small>数据源设备</small></div>
+      </div>
+      <ul class="wg-warn" v-if="warnings.length"><li v-for="(m, i) in warnings" :key="i">{{ m }}</li></ul>
+      <div class="wg-foot">
+        <button class="wg-btn ghost" @click="step = 2">上一步</button>
+        <button class="wg-btn primary" :disabled="busy" @click="create">{{ busy ? '生成中…' : '生成大屏' }}</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= 粘贴 JSON ================= -->
+  <main v-else class="wg-main">
+    <div class="wg-split json">
+      <div class="wg-side grow">
+        <h3>粘贴屏幕规格 JSON</h3>
+        <p class="wg-sub">把 AI 输出的 JSON 或手写规格贴进来，校验通过后直接建屏。不联网、不需要任何 API Key。</p>
+        <textarea v-model="specText" class="wg-code" spellcheck="false" placeholder='{ "version": 1, "name": "泵站", "title": "泵站监控", "widgets": [ ... ] }'></textarea>
+        <div class="wg-row">
+          <button class="wg-btn ghost sm" @click="loadSample">填入示例</button>
+          <button class="wg-btn ghost sm" @click="specText = ''">清空</button>
+          <span class="wg-hint" v-if="specResult">{{ specResult }}</span>
+        </div>
+        <div class="wg-foot">
+          <button class="wg-btn ghost" :disabled="busy || !specText.trim()" @click="checkSpec">先校验</button>
+          <button class="wg-btn primary" :disabled="busy || !specText.trim()" @click="createSpec">{{ busy ? '处理中…' : '校验并生成大屏' }}</button>
+        </div>
+      </div>
+      <div class="wg-side">
+        <h3>让 AI 帮你写</h3>
+        <p class="wg-sub">复制提示词 → 粘到任意大模型（豆包 / DeepSeek / ChatGPT / 本地 Ollama 都行）→ 把它输出的 JSON 贴回左边。</p>
+        <label>画面要求（可选）<input v-model="scene" placeholder="例如 污水处理厂，突出进出水水质与泵组状态"></label>
+        <button class="wg-btn primary block" @click="copyPrompt">{{ copied ? '已复制到剪贴板 ✓' : '复制 AI 提示词' }}</button>
+        <ul class="wg-warn tip">
+          <li>提示词里已带当前点位清单，AI 只知道你的真实点位，不会瞎编地址。</li>
+          <li>JSON 里的 tags 写点位 ID 最准，也可以写点位名称。</li>
+          <li>类型只允许 kpi / line / bar / pie / gauge / table / control / alarms / status / text / button / lamp / faceplate。</li>
+        </ul>
+      </div>
+    </div>
+  </main>
+
+  <!-- toast -->
+  <div class="wg-toast" v-if="toast">{{ toast }}</div>
+  </template>
+</div>
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/js/wizard.js"></script>
+</body>
+</html>

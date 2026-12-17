@@ -27,6 +27,7 @@
         <button @click="fitZoom" title="适应窗口">适应</button>
         <button @click="zoomStep(-1)">−</button><b>{{ Math.round(zoom * 100) }}%</b><button @click="zoomStep(1)">＋</button>
       </span>
+      <a class="ghost" href="/wizard" title="三步向导：选场景 / 选设备 / 生成整屏">建屏向导</a>
       <button class="ghost" @click="openTemplates" title="从行业模板新建一屏">模板</button>
       <button class="ghost" @click="preview" title="新窗口打开大屏预览">预览</button>
       <button class="primary" :class="{ dirty: dirty }" :disabled="saving" @click="save">

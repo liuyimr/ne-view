@@ -77,6 +77,13 @@ def editor():
     return FileResponse(str(WEB_DIR / "editor.html"))
 
 
+@app.get("/wizard")
+@app.get("/wizard.html")
+def wizard_page():
+    """建屏向导：选场景 → 选数据源 → 预览生成；也支持粘贴屏幕规格 JSON。"""
+    return FileResponse(str(WEB_DIR / "wizard.html"))
+
+
 @app.get("/favicon.ico")
 def favicon():
     icon = WEB_DIR / "img" / "favicon.ico"
