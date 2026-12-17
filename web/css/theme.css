@@ -255,3 +255,5 @@ html, body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, .25); border-radius: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
+/* 表达式「显示条件」不满足：保留占位与图表尺寸，只是看不见、点不到 */
+.panel.expr-off { visibility: hidden; pointer-events: none; }

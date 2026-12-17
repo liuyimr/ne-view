@@ -32,7 +32,7 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 
 ### Option A — portable package (recommended, zero dependencies)
 
-1. Download `ne-view-v1.3.0-win64.zip` from [Releases](../../releases/latest) (~26 MB, Python runtime included).
+1. Download `ne-view-v1.4.0-win64.zip` from [Releases](../../releases/latest) (~26 MB, Python runtime included).
 2. Extract the **whole folder** anywhere.
 3. Double-click `start.bat`, then open `http://127.0.0.1:8000/`.
 

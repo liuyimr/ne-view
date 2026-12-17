@@ -329,8 +329,8 @@
     </header>
 
     <main class="grid">
-      <section v-for="w in visibleWidgets" :key="w.id" class="panel" v-show="exprVisible(w)"
-               :class="{ 'no-frame': ['text','button','lamp'].includes(w.type), blink: ruleOf(w) && ruleOf(w).blink }"
+      <section v-for="w in visibleWidgets" :key="w.id" class="panel"
+               :class="{ 'no-frame': ['text','button','lamp'].includes(w.type), blink: ruleOf(w) && ruleOf(w).blink, 'expr-off': !exprVisible(w) }"
                :style="panelStyle(w)"
                :data-writable="writableTagOf(w) ? '1' : '0'"
                @click="writableTagOf(w) && askWrite(writableTagOf(w))">

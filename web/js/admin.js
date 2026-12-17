@@ -205,7 +205,7 @@
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       },
       copyVersion() {
-        const text = `NE-View v${this.info.version || '1.3.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
+        const text = `NE-View v${this.info.version || '1.4.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
         const done = () => this.toast('版本信息已复制，反馈问题时请附上', 'ok');
         if (navigator.clipboard && window.isSecureContext) {
           navigator.clipboard.writeText(text).then(done).catch(() => this.toast(text));
@@ -878,12 +878,19 @@
       /* ---------------- 历史 ---------------- */
       async loadHistory() {
         if (!this.histTag) return;
+        /* 快速点菜单时可能连着触发两次，只让最后一次真正画图，避免 ECharts 在 reset 中途被重入 */
+        const seq = this._histSeq = (this._histSeq || 0) + 1;
         await this.$nextTick();
         const res = await api.get(`/history?tag_id=${this.histTag}&hours=${this.histHours}&points=800`);
+        if (seq !== this._histSeq) return;
         this.histStats = res.stats;
         const el = document.getElementById('histChart');
         if (!el) return;
-        if (!this.histChart) this.histChart = echarts.init(el);
+        try {
+          if (!this.histChart || this.histChart.isDisposed()) this.histChart = echarts.init(el);
+        } catch (e) {
+          return;
+        }
         const unit = (this.tags.find((t) => t.id === this.histTag) || {}).unit || '';
         this.histChart.setOption({
           backgroundColor: 'transparent',
@@ -914,8 +921,8 @@
             },
             data: res.points
           }]
-        }, true);
-        this.histChart.resize();
+        });
+        try { this.histChart.resize(); } catch (e) { /* 容器切走时忽略 */ }
       },
 
       /* ---------------- 设置 ---------------- */

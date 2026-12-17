@@ -186,6 +186,43 @@ def _resolve_tags(refs: Any, tags: list[dict]) -> tuple[list[int], list[str]]:
     return out, warns
 
 
+FACEPLATE_SLOTS = (
+    # key, 名称关键词, 是否要求可写
+    ("run", ("运行",), False),
+    ("fault", ("故障", "报警"), False),
+    ("start", ("启动", "运行使能", "使能"), True),
+    ("stop", ("停止", "停机"), True),
+    ("reset", ("复位", "清除"), True),
+    ("mode", ("手自动", "自动", "模式"), False),
+)
+
+
+def _auto_faceplate(options: dict, tag_ids: list[int], tags: list[dict]) -> tuple[dict, str]:
+    """设备面板按槽位取点位；规格里只给了 tags 时，按点位名做一次保守的自动匹配。"""
+    opts = dict(options)
+    slots = opts.get("slots") if isinstance(opts.get("slots"), dict) else {}
+    slots = {k: v for k, v in slots.items() if v}
+    picked = []
+    for key, words, need_write in FACEPLATE_SLOTS:
+        if slots.get(key):
+            continue
+        for t in tags:
+            if t["id"] not in tag_ids or bool(t.get("writable")) != need_write:
+                continue
+            if any(w in str(t.get("name") or "") for w in words):
+                slots[key] = str(t["id"])
+                picked.append(key)
+                break
+    opts["slots"] = slots
+    if not slots:
+        return opts, "设备面板需要在编辑器里指定运行/故障/启停点位（槽位），只写 tags 不会自动生效"
+    if picked:
+        names = "、".join({"run": "运行", "fault": "故障", "start": "启动",
+                           "stop": "停止", "reset": "复位", "mode": "手/自动"}[k] for k in picked)
+        return opts, f"设备面板的 {names} 槽位是按点位名自动匹配的，请到编辑器确认"
+    return opts, ""
+
+
 def normalize_spec(spec: dict, device_ids: list[int] | None = None) -> dict:
     """校验并归一化屏幕规格，返回 {screen, widgets:[{...,tag_ids}], warnings}。"""
     if not isinstance(spec, dict):
@@ -216,6 +253,10 @@ def normalize_spec(spec: dict, device_ids: list[int] | None = None) -> dict:
         options = raw.get("options") if isinstance(raw.get("options"), dict) else {}
         tag_ids, tw = _resolve_tags(raw.get("tags", raw.get("tag_ids")), tags)
         warnings.extend(f"{raw.get('title') or typ}：{m}" for m in tw)
+        if typ == "faceplate":
+            options, fw = _auto_faceplate(options, tag_ids, tags)
+            if fw:
+                warnings.append(f"{raw.get('title') or '设备面板'}：{fw}")
         widgets.append({
             "type": typ, "title": str(raw.get("title") or "")[:80],
             "subtitle": str(raw.get("subtitle") or "")[:120],
