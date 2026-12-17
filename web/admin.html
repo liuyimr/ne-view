@@ -415,6 +415,79 @@
           </div>
         </div>
 
+        <!-- ============ 脚本 ============ -->
+        <div v-if="view === 'scripts'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>脚本</h3>
+              <div class="row">
+                <span class="hint">定时 / 点位变化 / 新报警 / 启动时，跑一段受限 Python 子集（NE Script）；写值走和按钮一样的审计</span>
+                <button class="btn sm" @click="loadScripts">刷新</button>
+                <button class="btn primary sm" @click="openScript(null)">+ 新建脚本</button>
+              </div>
+            </div>
+            <table class="data">
+              <thead><tr>
+                <th style="width:150px">名称</th><th style="width:150px">触发</th>
+                <th style="width:90px">状态</th><th>最近运行</th>
+                <th style="width:110px">耗时</th><th style="width:250px">操作</th>
+              </tr></thead>
+              <tbody>
+                <tr v-if="!scripts.length"><td colspan="6" class="empty-row">还没有脚本。点右上角“新建脚本”，或直接用示例库里的 5 个模板。</td></tr>
+                <tr v-for="s in scripts" :key="s.id">
+                  <td>
+                    <b>{{ s.name }}</b>
+                    <div class="muted" v-if="s.description" style="font-size:12px">{{ s.description }}</div>
+                  </td>
+                  <td>
+                    <span class="badge info">{{ s.trigger_name }}</span>
+                    <div class="muted" style="font-size:12px" v-if="s.trigger === 'timer'">每 {{ s.interval_sec }} 秒</div>
+                    <div class="muted" style="font-size:12px" v-else-if="s.trigger === 'tag'">{{ s.tag_name }} · {{ s.edge_name }}</div>
+                  </td>
+                  <td><span class="badge" :class="s.enabled ? 'on' : ''">{{ s.enabled ? '启用' : '停用' }}</span></td>
+                  <td>
+                    <span class="badge" :class="s.last_status === 'ok' ? 'on' : (s.last_status ? 'err' : '')">
+                      {{ s.last_status === 'ok' ? '成功' : s.last_status === 'error' ? '失败' : '未运行' }}
+                    </span>
+                    <div class="muted mono" style="font-size:12px">{{ s.last_run ? fmtTime(s.last_run) : '—' }}</div>
+                    <div class="muted" style="font-size:12px" v-if="s.last_message">{{ s.last_message }}</div>
+                  </td>
+                  <td class="mono muted">{{ s.last_run ? (s.last_ms != null ? s.last_ms + ' ms' : '—') : '—' }}</td>
+                  <td>
+                    <button class="btn sm" @click="openScript(s)">编辑</button>
+                    <button class="btn sm" @click="runScript(s,false)">试运行</button>
+                    <button class="btn sm" @click="toggleScript(s)">{{ s.enabled ? '停用' : '启用' }}</button>
+                    <button class="btn sm danger" @click="removeScript(s)">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="hint mt12">
+              运行方式：独立子进程执行，超过 {{ scriptMeta.timeout }} 秒强制终止；禁止 import、文件、网络、属性穿透。
+              可用函数：read/tag、write、log、online、now、timestamp、abs、min、max、round、int、float、str、bool、len、sorted、sum、range。
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <h3>最近脚本日志</h3>
+              <span class="hint">与「操作日志」同源（类型 script），写值失败也会留痕</span>
+            </div>
+            <table class="data">
+              <thead><tr><th style="width:160px">时间</th><th style="width:140px">账号</th><th style="width:70px">结果</th><th>内容</th></tr></thead>
+              <tbody>
+                <tr v-if="!scriptLogs.length"><td colspan="4" class="empty-row">暂无脚本日志</td></tr>
+                <tr v-for="l in scriptLogs" :key="l.id">
+                  <td class="mono muted">{{ fmtTime(l.ts) }}</td>
+                  <td class="muted">{{ l.username || '—' }}</td>
+                  <td><span class="badge" :class="l.ok ? 'on' : 'err'">{{ l.ok ? '成功' : '失败' }}</span></td>
+                  <td>{{ l.message }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- ============ 操作日志 ============ -->
         <div v-if="view === 'oplogs'">
           <div class="card">
@@ -970,6 +1043,82 @@
       <div class="modal-ft">
         <button class="btn" @click="userModal = false">取消</button>
         <button class="btn primary" @click="saveUser">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="mask" v-if="scriptModal">
+    <div class="modal wide script-modal">
+      <div class="modal-hd">
+        <h3>{{ editScriptId ? '编辑脚本' : '新建脚本' }}</h3>
+        <span class="close" @click="scriptModal = false">✕</span>
+      </div>
+
+      <div class="script-grid">
+        <div>
+          <div class="field">
+            <label>名称</label>
+            <input v-model="scriptForm.name" placeholder="例如：夜间自动停机">
+          </div>
+          <div class="field">
+            <label>说明</label>
+            <input v-model="scriptForm.description" placeholder="一句话说明这个脚本做什么">
+          </div>
+          <div class="field">
+            <label>触发方式</label>
+            <select v-model="scriptForm.trigger">
+              <option v-for="t in scriptMeta.triggers" :key="t.value" :value="t.value">{{ t.label }}</option>
+            </select>
+            <div class="tip">{{ triggerDesc(scriptForm.trigger) }}</div>
+          </div>
+          <div class="field" v-if="scriptForm.trigger === 'timer'">
+            <label>间隔（秒）</label>
+            <input type="number" min="1" v-model.number="scriptForm.interval_sec">
+          </div>
+          <div class="field" v-if="scriptForm.trigger === 'tag'">
+            <label>触发点位</label>
+            <select v-model.number="scriptForm.tag_id">
+              <option :value="null">请选择点位</option>
+              <option v-for="t in tags" :key="t.id" :value="t.id">{{ t.name }}（{{ t.address }}）</option>
+            </select>
+            <label style="margin-top:8px">变化方向</label>
+            <select v-model="scriptForm.edge">
+              <option v-for="e in scriptMeta.edges" :key="e.value" :value="e.value">{{ e.label }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>启用</label>
+            <label class="chk"><input type="checkbox" v-model="scriptForm.enabled"> 保存后参与调度</label>
+          </div>
+          <div class="field">
+            <label>从示例填入</label>
+            <select @change="useScriptExample($event.target.value); $event.target.value = ''">
+              <option value="">选择示例…</option>
+              <option v-for="(ex, i) in scriptMeta.examples" :key="i" :value="i">{{ ex.name }}</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="field">
+            <label>代码（NE Script · Python 安全子集）</label>
+            <textarea v-model="scriptForm.code" class="code" spellcheck="false"
+              placeholder='例：&#10;t = read("电机温度", 0)&#10;if t > 75:&#10;    write("风机启动", 1)&#10;    log("温度", t, "已联锁")'></textarea>
+            <div class="tip">
+              read/tag(点位) 读值，write(点位, 值) 写值（默认限 50 次），log(...) 记日志；
+              点位写「名称」或「设备名/名称」。write 只能写「允许写入」的点位，并按角色权限校验，全部留审计。
+            </div>
+          </div>
+          <div class="row" style="justify-content:flex-end">
+            <span class="hint" v-if="scriptCheckMsg" style="margin-right:auto">{{ scriptCheckMsg }}</span>
+            <button class="btn sm" @click="checkScript">检查语法</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-ft">
+        <button class="btn" @click="scriptModal = false">取消</button>
+        <button class="btn primary" :disabled="scriptBusy" @click="saveScript">{{ scriptBusy ? '保存中…' : '保存' }}</button>
       </div>
     </div>
   </div>

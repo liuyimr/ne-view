@@ -1,4 +1,4 @@
-﻿# NE-View · Industrial Dashboard
+# NE-View · Industrial Dashboard
 
 <p align="center"><img src="docs/images/logo-banner.png" alt="NEWE" width="380"></p>
 
@@ -20,6 +20,8 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 - **Screen wizard**: scene → devices → binding preview → whole screen in three steps; an AI-written screen spec can also be validated and imported (no API key, no network).
 - **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back).
 - **See problems early**: threshold rules colour or blink a widget, an optional alarm sound, and a phone-friendly portrait view for on-call duty.
+- **Screens that react**: each widget takes optional expressions for visibility, colour and text — `tag("MotorTemp") > 75 ? "#f43f5e" : "#22d3ee"` — no scripting needed.
+- **Small scripts when you need them**: NE Script (a restricted Python subset) runs on a timer, on tag change, on a new alarm or at start-up, in its own subprocess with a hard 6-second timeout and full write audit.
 - **No address memorising**: when adding a tag, click the `?` next to the address field to see the address formats for that driver (`40001` / `DB1.DBD0` / `D100` / `ns=2;s=...`), pick one and it is filled in — with the usual field pitfalls listed.
 
 ![Dashboard](docs/images/大屏.png)
@@ -175,7 +177,50 @@ The audit table (*Admin → Operation log*) stores login success/failure, write 
 
 *Admin → Users* lets you add accounts, change roles and reset passwords. Menus are hidden by role **and** the API checks again (`403`), so it is not just a UI curtain. Change `admin/admin123` before going live.
 
-## 6. Layout
+## 6. Scripts and expressions
+
+Two complementary tools: **expressions** make the screen follow the data, **scripts** run logic automatically. Neither needs anything extra installed.
+
+### 6.1 Widget expressions (start here)
+
+At the bottom of the editor's property panel, three optional fields — leave empty to disable:
+
+| Field | What it does | Example |
+| --- | --- | --- |
+| Visible when | widget shows only if the result is truthy | `tag("MotorTemp") > 75` |
+| Colour | returns a colour string; priority is expression → threshold rule → fixed colour | `tag("MotorTemp") > 75 ? "#f43f5e" : "#22d3ee"` |
+| Text | content of a text widget | `tag("RunState") == 1 ? "Auto" : "Stopped"` |
+
+Write a tag as `tag("TagName")`, or `Device/TagName` when names repeat. Operators `+ - * / %`, comparisons, `&& || !`, ternary `?:`; functions `tag online now timestamp abs min max round int float len`. The **Validate** button reports syntax errors with a character position.
+
+Expressions are evaluated by a small hand-written parser (`web/js/expr.js`) — **no `eval`, no assignment, no property or global access**, so neither the editor nor the browser can run arbitrary code.
+
+![Editor expressions](docs/images/编辑器-表达式.jpg)
+
+### 6.2 Scripts (Admin → Scripts)
+
+![Script list](docs/images/后台-脚本.jpg)
+
+- **Triggers**: once at start-up / on a timer (1 s to 24 h) / on a tag change (rising, falling, any, with a 1-second cooldown) / on a new alarm.
+- **Examples**: five ready-to-edit templates — high-temperature interlock, hourly production snapshot, night shutdown, device-offline check, start-up initialisation.
+- **NE Script**: a safe Python subset with `read/tag(tag, default)`, `write(tag, value)`, `log(...)`, `online(device)`, `now()`, `timestamp()`, plus `abs/min/max/round/int/float/str/bool/len/sorted/sum/range` and normal `if/for/while`, lists and dicts.
+- **Guard rails**: every run is a separate subprocess that is **killed after 6 seconds**; an AST whitelist rejects `import`, file, network and attribute access, `lambda/def/class`; at most 50 writes and 200 log lines per run.
+- **Same rules as buttons**: the target tag must be writable, the current role must be allowed, the device must be online — and both success and failure are audited (`kind=script`, user `script:<name>`).
+- **Dry run**: run once without writing, check the log and the write list, then run with writes or enable it.
+
+```python
+# High-temperature interlock
+t = read("MotorTemp", 0)
+if t > 75:
+    write("StandbyFan", 1)
+    log("temp", t, "interlocked")
+```
+
+![Script editor](docs/images/后台-脚本编辑.jpg)
+
+> API: `GET/POST /api/scripts`, `PUT/DELETE /api/scripts/{id}`, `POST /api/scripts/{id}/run`, `POST /api/scripts/validate`, `GET /api/scripts/logs`. Editing scripts needs engineer or admin; operators do not see the menu.
+
+## 7. Layout
 
 ```
 ne-view\
@@ -191,7 +236,7 @@ ne-view\
 
 Everything lives in `data/ned.db` — **copy the folder and you have migrated**. Config-only JSON export/import is in *Settings*.
 
-## 7. Configuration
+## 8. Configuration
 
 Port: `start.bat 8080`. Environment variables (all optional):
 
@@ -202,7 +247,7 @@ Port: `start.bat 8080`. Environment variables (all optional):
 | `NED_DATA_DIR` | `data/` | data directory |
 | `NED_TOKEN_TTL` | 86400 | token lifetime in seconds |
 
-## 8. FAQ
+## 9. FAQ
 
 | Symptom | Fix |
 | --- | --- |
@@ -215,13 +260,13 @@ Port: `start.bat 8080`. Environment variables (all optional):
 | Bars on the sides of the screen | Designed for 1920×1080 and scaled proportionally; use 1920×1080 + F11 |
 | Forgot the password | Stop the service, delete the row in the `users` table, restart to recreate the default account |
 
-## 9. Contributing
+## 10. Contributing
 
 - Open an issue first with the field setup (model, protocol, raw error) so it can be reproduced.
 - Bug reports: version, `/api/system/info` output, the error from the audit log, self-test result.
 - New drivers are welcome — see `backend/app/drivers/simulator.py` (shortest) and `modbus.py` (most complete).
 
-## 10. License and disclaimer
+## 11. License and disclaimer
 
 Released under the **Apache License 2.0** — free for commercial use, keep the copyright and license notices. The names "NE", "新易科技" and "NEWE" and the logo are **not** covered by the license.
 Third-party licenses: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Security boundaries: [SECURITY.md](SECURITY.md).

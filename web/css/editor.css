@@ -384,3 +384,13 @@ button { font-family: inherit; cursor: pointer; }
 /* 模板卡片：按钮统一贴底，避免三张卡高低不齐 */
 .tpl { min-height: 178px; }
 .tpl-tags { margin-bottom: auto; }
+
+/* 组件表达式输入 */
+.expr-f { margin-bottom: 9px; }
+.expr-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.expr-h label { font-size: 12.5px; color: #b9d3e8; }
+.expr-h .mini { padding: 2px 8px; font-size: 11.5px; }
+.expr-f input {
+  width: 100%; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px;
+  background: rgba(3, 10, 20, .9); border-color: rgba(56, 189, 248, .2); color: #d6ecff;
+}

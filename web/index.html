@@ -329,7 +329,7 @@
     </header>
 
     <main class="grid">
-      <section v-for="w in visibleWidgets" :key="w.id" class="panel"
+      <section v-for="w in visibleWidgets" :key="w.id" class="panel" v-show="exprVisible(w)"
                :class="{ 'no-frame': ['text','button','lamp'].includes(w.type), blink: ruleOf(w) && ruleOf(w).blink }"
                :style="panelStyle(w)"
                :data-writable="writableTagOf(w) ? '1' : '0'"
@@ -378,7 +378,7 @@
 
         <!-- 纯文字 -->
         <div v-else-if="w.type === 'text'" class="txt-w">
-          <div class="txt-main" :style="{ fontSize: (w.options.font || 34) + 'px', color: w.options.color || '#eafcff' }">{{ w.title }}</div>
+          <div class="txt-main" :style="{ fontSize: (w.options.font || 34) + 'px', color: exprColor(w) || w.options.color || '#eafcff' }">{{ exprText(w) }}</div>
           <div v-if="w.subtitle" class="txt-sub">{{ w.subtitle }}</div>
         </div>
 
@@ -592,6 +592,7 @@
 
 <script src="/vendor/vue.global.prod.js"></script>
 <script src="/vendor/echarts.min.js"></script>
+<script src="/js/expr.js"></script>
 <script src="/js/screen.js"></script>
 </body>
 </html>

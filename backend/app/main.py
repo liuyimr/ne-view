@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import api, db, engine
+from . import scripts as scripting
 from .config import WEB_DIR
 
 
@@ -17,7 +18,9 @@ from .config import WEB_DIR
 async def lifespan(app: FastAPI):
     db.init_db()
     engine.runtime.start()
+    scripting.manager.start()
     yield
+    scripting.manager.stop()
     engine.runtime.stop()
 
 

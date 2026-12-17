@@ -115,6 +115,24 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS scripts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    trigger TEXT DEFAULT 'timer',
+    interval_sec INTEGER DEFAULT 60,
+    tag_id INTEGER,
+    edge TEXT DEFAULT 'any',
+    code TEXT DEFAULT '',
+    enabled INTEGER DEFAULT 1,
+    last_run INTEGER DEFAULT 0,
+    last_status TEXT DEFAULT '',
+    last_message TEXT DEFAULT '',
+    last_ms INTEGER DEFAULT 0,
+    sort INTEGER DEFAULT 0,
+    created_at INTEGER DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS oplogs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts INTEGER NOT NULL,

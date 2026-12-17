@@ -46,6 +46,7 @@
         drag: null, dragType: '', guides: { v: null, h: null },
         tmpId: -1,
         tplModal: false, templates: [], tplBusy: '', layersOpen: true,
+        exprMsg: '',
         toast: { msg: '', type: '' }
       };
     },
@@ -765,6 +766,36 @@
           { op: '<=', value: 20, color: '#3b82f6', blink: false }
         ];
         this.toastMsg('已套用「高报红 / 预警橙 / 低报蓝」，数值按点位实际范围改一下', 'ok');
+      },
+      /* ---------------- 组件表达式 ---------------- */
+      exprOf(w, kind) {
+        const e = w && w.options && w.options.expr;
+        return e && typeof e[kind] === 'string' ? e[kind] : '';
+      },
+      setExpr(kind, value) {
+        if (!this.sel) return;
+        if (!this.sel.options.expr) { this.snap(); this.sel.options.expr = {}; }
+        this.sel.options.expr[kind] = value;
+        this.dirty = true;
+        this.exprMsg = '';
+      },
+      checkExpr(kind) {
+        if (!this.sel) return;
+        const src = this.exprOf(this.sel, kind);
+        if (!src.trim()) { this.exprMsg = '空表达式 = 不启用'; return; }
+        if (!window.NEExpr) { this.exprMsg = '表达式引擎未加载'; return; }
+        const r = window.NEExpr.check(src);
+        if (r.ok) {
+          const refs = r.refs && r.refs.length ? '，引用：' + r.refs.join('、') : '';
+          this.exprMsg = '语法通过' + refs;
+        } else {
+          this.exprMsg = r.error;
+        }
+      },
+      exprSample(kind) {
+        if (kind === 'visible') return 'tag("电机温度") > 75';
+        if (kind === 'color') return 'tag("电机温度") > 75 ? "#f43f5e" : "#22d3ee"';
+        return 'tag("运行状态") == 1 ? "自动运行" : "已停机"';
       },
       toastMsg(msg, type) {
         this.toast = { msg, type: type || '' };

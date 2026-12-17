@@ -70,6 +70,7 @@
           { key: 'tags', name: '点位管理', icon: ['M4 7h16M4 12h16M4 17h16', 'M8 5v4M15 10v4M11 15v4'] },
           { key: 'layout', name: '大屏布局', icon: ['M4 4h16v16H4z', 'M4 10h16', 'M10 10v10'] },
           { key: 'alarms', name: '报警记录', icon: ['M18 8a6 6 0 1 0-12 0c0 6-2 7-2 8h16c0-1-2-2-2-8', 'M10 20a2 2 0 0 0 4 0'] },
+          { key: 'scripts', name: '脚本', icon: ['M8 4h8l4 4v12H4V4z', 'M9 9l-2 3 2 3M15 9l2 3-2 3'] },
           { key: 'oplogs', name: '操作日志', icon: ['M5 3h9l5 5v13H5z', 'M14 3v5h5', 'M8 13h8M8 17h5'] },
           { key: 'history', name: '历史曲线', icon: ['M4 4v16h16', 'M7 15l3.5-4.5 3 2.5L20 7'] },
           { key: 'users', name: '用户管理', icon: ['M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1', 'M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7', 'M20 20v-1a4 4 0 0 0-3-3.87', 'M15 4.13a4 4 0 0 1 0 7.75'] },
@@ -97,6 +98,10 @@
         users: [], roles: [], userModal: false, editUserId: null,
         userForm: { username: '', password: '', role: 'operator' },
         templates: [], tplBusy: '',
+        scripts: [], scriptMeta: { triggers: [], edges: [], examples: [], timeout: 6 },
+        scriptModal: false, editScriptId: null, scriptBusy: false, scriptCheckMsg: '',
+        scriptLogs: [],
+        scriptForm: { name: '', description: '', trigger: 'timer', interval_sec: 60, tag_id: null, edge: 'any', code: '', enabled: true },
         histTag: null, histHours: 1, histStats: {}, histChart: null,
         toasts: [], testingAll: false,
         typeOptions: TYPE_OPTIONS, widgetTypes: WIDGET_TYPES
@@ -107,8 +112,8 @@
       visibleMenus() {
         const role = this.me.role || 'admin';
         const allow = {
-          admin: ['overview', 'devices', 'diagnostics', 'tags', 'layout', 'alarms', 'oplogs', 'history', 'users', 'settings', 'about'],
-          engineer: ['overview', 'devices', 'diagnostics', 'tags', 'layout', 'alarms', 'oplogs', 'history', 'settings', 'about'],
+          admin: ['overview', 'devices', 'diagnostics', 'tags', 'layout', 'alarms', 'scripts', 'oplogs', 'history', 'users', 'settings', 'about'],
+          engineer: ['overview', 'devices', 'diagnostics', 'tags', 'layout', 'alarms', 'scripts', 'oplogs', 'history', 'settings', 'about'],
           operator: ['overview', 'alarms', 'history', 'about']
         }[role] || [];
         return this.menus.filter((m) => allow.includes(m.key));
@@ -123,6 +128,7 @@
           tags: '配置采集点位与报警阈值',
           layout: '拖拽式组件编排',
           alarms: '实时与历史报警',
+          scripts: '定时/点位触发的小脚本，独立进程跑',
           oplogs: '写值与登录留痕，可导出',
           history: '趋势回溯',
           users: '账号与角色权限',
@@ -299,6 +305,7 @@
           this.$nextTick(() => this.loadHistory());
         }
         if (view === 'alarms') this.loadAlarms();
+        if (view === 'scripts') this.loadScripts();
         if (view === 'oplogs') this.loadLogs(1);
         if (view === 'diagnostics') this.loadDiag();
         if (view === 'users') this.loadUsers();
@@ -524,6 +531,117 @@
           const res = await api.get('/alarms?active_only=' + (this.alarmTab === 'active'));
           this.alarms = res.alarms;
         } catch (e) { /* 忽略 */ }
+      },
+
+      /* ---------------- 脚本 ---------------- */
+      async loadScripts() {
+        try {
+          const res = await api.get('/scripts');
+          this.scripts = res.scripts || [];
+          this.scriptMeta = {
+            triggers: res.triggers || [], edges: res.edges || [],
+            examples: res.examples || [], timeout: res.timeout || 6
+          };
+          const logs = await api.get('/scripts/logs?limit=20');
+          this.scriptLogs = logs.rows || logs.logs || [];
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      openScript(s) {
+        this.scriptCheckMsg = '';
+        if (s) {
+          this.editScriptId = s.id;
+          this.scriptForm = {
+            name: s.name, description: s.description || '', trigger: s.trigger,
+            interval_sec: s.interval_sec || 60, tag_id: s.tag_id || null, edge: s.edge || 'any',
+            code: s.code || '', enabled: !!s.enabled
+          };
+        } else {
+          this.editScriptId = null;
+          this.scriptForm = {
+            name: '', description: '', trigger: 'timer', interval_sec: 60, tag_id: null,
+            edge: 'any', code: 'log("hello")\n', enabled: true
+          };
+        }
+        this.scriptModal = true;
+      },
+      useScriptExample(i) {
+        const ex = (this.scriptMeta.examples || [])[Number(i)];
+        if (!ex) return;
+        this.scriptForm.name = ex.name;
+        this.scriptForm.description = ex.desc || ex.description || '';
+        this.scriptForm.trigger = ex.trigger || 'timer';
+        this.scriptForm.interval_sec = ex.interval_sec || 60;
+        this.scriptForm.edge = ex.edge || 'any';
+        this.scriptForm.code = ex.code || '';
+        this.scriptForm.tag_id = null;
+        this.scriptCheckMsg = '';
+        this.toast('已填入示例，按现场点位名改一下代码里的名字', 'ok');
+      },
+      async checkScript() {
+        try {
+          const r = await api.post('/scripts/validate', { code: this.scriptForm.code });
+          this.scriptCheckMsg = r.ok ? '语法通过' : r.error;
+        } catch (e) { this.scriptCheckMsg = e.message; }
+      },
+      async saveScript() {
+        if (this.scriptBusy) return;
+        this.scriptBusy = true;
+        try {
+          const body = Object.assign({}, this.scriptForm);
+          if (body.trigger !== 'tag') body.tag_id = null;
+          if (body.trigger !== 'timer') body.interval_sec = 0;
+          if (body.trigger !== 'tag') body.edge = 'any';
+          if (this.editScriptId) await api.put(`/scripts/${this.editScriptId}`, body);
+          else await api.post('/scripts', body);
+          this.scriptModal = false;
+          await this.loadScripts();
+          this.toast('已保存，调度立即生效', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.scriptBusy = false; }
+      },
+      async runScript(s, apply) {
+        try {
+          const r = await api.post(`/scripts/${s.id}/run`, { apply: !!apply });
+          const w = (r.writes || []).length;
+          this.toast(r.ok
+            ? `试运行完成：${r.duration_ms} ms，日志 ${(r.logs || []).length} 条${w ? '，写值 ' + w + ' 个' + (apply ? '（已下发）' : '（未下发）') : ''}`
+            : '试运行失败：' + (r.error || ''), r.ok ? 'ok' : 'err');
+          await this.loadScripts();
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async toggleScript(s) {
+        try {
+          await api.put(`/scripts/${s.id}`, {
+            name: s.name, description: s.description || '', trigger: s.trigger,
+            interval_sec: s.interval_sec || 0, tag_id: s.tag_id || null, edge: s.edge || 'any',
+            code: s.code || '', enabled: !s.enabled, sort: s.sort || 0
+          });
+          await this.loadScripts();
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async removeScript(s) {
+        if (!confirm(`删除脚本「${s.name}」？`)) return;
+        try {
+          await api.del(`/scripts/${s.id}`);
+          await this.loadScripts();
+          this.toast('已删除', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      triggerName(k) {
+        const t = (this.scriptMeta.triggers || []).find((x) => (x.value || x.key) === k);
+        return t ? (t.label || t.name) : k;
+      },
+      edgeName(k) {
+        const t = (this.scriptMeta.edges || []).find((x) => (x.value || x.key) === k);
+        return t ? (t.label || t.name) : k;
+      },
+      triggerDesc(k) {
+        return {
+          start: '服务启动后跑一次，适合初始化、开机复位',
+          timer: '按固定间隔循环执行，最短 1 秒',
+          tag: '指定点位发生变化时执行，可选上升/下降沿',
+          alarm: '出现一条新报警时执行，适合联动处置'
+        }[k] || '';
       },
 
       /* ---------------- 设备 ---------------- */

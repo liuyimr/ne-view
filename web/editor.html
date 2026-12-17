@@ -381,6 +381,39 @@
             <button @click="applyPreset">套用高/中/低</button>
           </div>
         </template>
+
+        <!-- 组件表达式 -->
+        <div class="sec-t" style="margin-top:14px"><span>表达式</span><span>可选 · 不用写脚本</span></div>
+        <div class="hint">
+          让组件跟着点位自己变：显示条件 / 颜色 / 文字各填一条，留空不启用。<br>
+          点位写 <code>tag("点位名")</code> 或 <code>设备名/点位名</code>；支持 <code>+ - * / %</code>、比较、<code>&amp;&amp; || !</code>、<code>?:</code>；
+          函数 <code>tag online now timestamp abs min max round int float len</code>。
+        </div>
+        <div class="expr-f">
+          <div class="expr-h">
+            <label>显示条件</label>
+            <button class="mini" @click="checkExpr('visible')">校验</button>
+          </div>
+          <input type="text" :value="exprOf(sel,'visible')" @input="setExpr('visible',$event.target.value)"
+                 :placeholder="exprSample('visible')">
+        </div>
+        <div class="expr-f">
+          <div class="expr-h">
+            <label>颜色</label>
+            <button class="mini" @click="checkExpr('color')">校验</button>
+          </div>
+          <input type="text" :value="exprOf(sel,'color')" @input="setExpr('color',$event.target.value)"
+                 :placeholder="exprSample('color')">
+        </div>
+        <div class="expr-f" v-if="sel.type === 'text'">
+          <div class="expr-h">
+            <label>文字</label>
+            <button class="mini" @click="checkExpr('text')">校验</button>
+          </div>
+          <input type="text" :value="exprOf(sel,'text')" @input="setExpr('text',$event.target.value)"
+                 :placeholder="exprSample('text')">
+        </div>
+        <div class="hint" v-if="exprMsg">{{ exprMsg }}</div>
       </div>
 
       <div class="sec" v-else>
@@ -434,6 +467,7 @@
 </div>
 
 <script src="/vendor/vue.global.prod.js"></script>
+<script src="/js/expr.js"></script>
 <script src="/js/editor.js"></script>
 </body>
 </html>

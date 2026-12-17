@@ -15,6 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import db, engine, templates, wizard
+from . import scripts as scripting
 from .config import DB_PATH, TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
 from .drivers.addr import normalize_siemens
@@ -195,6 +196,26 @@ class SpecIn(BaseModel):
     spec: dict
     device_ids: list[int] = []
     dry_run: bool = False
+
+
+class ScriptIn(BaseModel):
+    name: str
+    description: str = ""
+    trigger: str = "timer"
+    interval_sec: int = 60
+    tag_id: int | None = None
+    edge: str = "any"
+    code: str = ""
+    enabled: bool = True
+    sort: int = 0
+
+
+class ScriptRunIn(BaseModel):
+    apply: bool = False
+
+
+class CodeIn(BaseModel):
+    code: str = ""
 
 
 class LayoutIn(BaseModel):
@@ -1166,6 +1187,120 @@ def wizard_ai_prompt(scene: str = "", device_id: list[int] = Query(default=[]),
                      user: dict = Depends(require_config)):
     """返回可直接粘贴给任意大模型的提示词（内置当前点位表），不保存、不使用任何 Key。"""
     return wizard.ai_prompt(device_id or None, scene)
+
+
+# ------------------------------------------------------------------ 脚本（NE Script）
+def _script_out(row: dict) -> dict:
+    item = dict(row)
+    item["enabled"] = bool(item.get("enabled"))
+    item["trigger_name"] = scripting.TRIGGERS.get(item.get("trigger") or "", item.get("trigger") or "")
+    item["edge_name"] = scripting.EDGES.get(item.get("edge") or "", item.get("edge") or "")
+    tag = db.one("SELECT name FROM tags WHERE id=?", (item.get("tag_id"),)) if item.get("tag_id") else None
+    item["tag_name"] = (tag or {}).get("name", "")
+    return item
+
+
+def _clean_script(body: ScriptIn) -> dict:
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="脚本名称不能为空")
+    if body.trigger not in scripting.TRIGGERS:
+        raise HTTPException(status_code=400, detail="触发方式只能是 start / timer / tag / alarm")
+    if body.edge not in scripting.EDGES:
+        raise HTTPException(status_code=400, detail="变化方向只能是 any / rise / fall")
+    interval = max(1, min(int(body.interval_sec or 60), 86400))
+    tag_id = body.tag_id
+    if body.trigger == "tag":
+        if not tag_id or not db.one("SELECT id FROM tags WHERE id=?", (tag_id,)):
+            raise HTTPException(status_code=400, detail="「点位变化」触发需要选择一个存在的点位")
+    else:
+        tag_id = None
+    ok, err = scripting.validate_code(body.code or "")
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    return {
+        "name": name[:60], "description": (body.description or "")[:300],
+        "trigger": body.trigger, "interval_sec": interval, "tag_id": tag_id,
+        "edge": body.edge, "code": body.code, "enabled": 1 if body.enabled else 0,
+        "sort": int(body.sort or 0),
+    }
+
+
+@router.get("/scripts")
+def list_scripts(user: dict = Depends(require_config)):
+    rows = db.query("SELECT * FROM scripts ORDER BY sort, id")
+    return {
+        "scripts": [_script_out(r) for r in rows],
+        "triggers": [{"value": k, "label": v} for k, v in scripting.TRIGGERS.items()],
+        "edges": [{"value": k, "label": v} for k, v in scripting.EDGES.items()],
+        "examples": scripting.EXAMPLES,
+        "timeout": scripting.TIMEOUT_SEC,
+    }
+
+
+@router.post("/scripts")
+def create_script(body: ScriptIn, user: dict = Depends(require_config)):
+    data = _clean_script(body)
+    data["created_at"] = int(time.time())
+    sid = db.execute(
+        "INSERT INTO scripts(name,description,trigger,interval_sec,tag_id,edge,code,enabled,sort,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (data["name"], data["description"], data["trigger"], data["interval_sec"], data["tag_id"],
+         data["edge"], data["code"], data["enabled"], data["sort"], data["created_at"]),
+    )
+    scripting.manager.reload()
+    db.oplog(kind="config", username=user["u"], ok=True, message=f"新建脚本「{data['name']}」（{data['trigger']}）")
+    return _script_out(db.one("SELECT * FROM scripts WHERE id=?", (sid,)))
+
+
+@router.put("/scripts/{sid}")
+def update_script(sid: int, body: ScriptIn, user: dict = Depends(require_config)):
+    if not db.one("SELECT id FROM scripts WHERE id=?", (sid,)):
+        raise HTTPException(status_code=404, detail="脚本不存在")
+    data = _clean_script(body)
+    db.execute(
+        "UPDATE scripts SET name=?,description=?,trigger=?,interval_sec=?,tag_id=?,edge=?,code=?,enabled=?,sort=?"
+        " WHERE id=?",
+        (data["name"], data["description"], data["trigger"], data["interval_sec"], data["tag_id"],
+         data["edge"], data["code"], data["enabled"], data["sort"], sid),
+    )
+    scripting.manager.reload()
+    db.oplog(kind="config", username=user["u"], ok=True,
+             message=f"修改脚本「{data['name']}」（{'启用' if data['enabled'] else '停用'}）")
+    return _script_out(db.one("SELECT * FROM scripts WHERE id=?", (sid,)))
+
+
+@router.delete("/scripts/{sid}")
+def delete_script(sid: int, user: dict = Depends(require_config)):
+    row = db.one("SELECT name FROM scripts WHERE id=?", (sid,))
+    if not row:
+        raise HTTPException(status_code=404, detail="脚本不存在")
+    db.execute("DELETE FROM scripts WHERE id=?", (sid,))
+    scripting.manager.reload()
+    db.oplog(kind="config", username=user["u"], ok=True, message=f"删除脚本「{row['name']}」")
+    return {"ok": True}
+
+
+@router.post("/scripts/{sid}/run")
+def run_script(sid: int, body: ScriptRunIn, user: dict = Depends(require_config)):
+    """手动试运行：默认只跑逻辑不写值（apply=false），要真写必须显式 apply=true。"""
+    try:
+        return scripting.manager.run_now(sid, user, bool(body.apply))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/scripts/validate")
+def validate_script(body: CodeIn, user: dict = Depends(require_config)):
+    ok, err = scripting.validate_code(body.code or "")
+    return {"ok": ok, "error": err}
+
+
+@router.get("/scripts/logs")
+def script_logs(limit: int = 30, user: dict = Depends(require_config)):
+    limit = max(1, min(int(limit or 30), 200))
+    rows = db.query("SELECT * FROM oplogs WHERE kind='script' ORDER BY id DESC LIMIT ?", (limit,))
+    return {"rows": rows}
 
 
 # ------------------------------------------------------------------ 系统

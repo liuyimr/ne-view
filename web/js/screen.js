@@ -197,8 +197,69 @@
         });
       },
       kpiColor(w) {
+        const expr = this.exprColor(w);
+        if (expr) return expr;
         const rule = this.ruleOf(w);
         return (rule && rule.color) || (w.options && w.options.color) || '#22d3ee';
+      },
+      /* ---------------- 组件表达式（安全求值，不用 eval） ---------------- */
+      tagIdOfRef(ref) {
+        if (ref === null || ref === undefined) return null;
+        const s = String(ref).trim();
+        if (/^\d+$/.test(s)) return Number(s);
+        let device = '';
+        let name = s;
+        if (s.includes('/')) {
+          const parts = s.split('/');
+          device = parts[0].trim();
+          name = parts.slice(1).join('/').trim();
+        }
+        const hits = this.tags.filter((t) => {
+          if (t.name !== name) return false;
+          if (!device) return true;
+          const d = this.devices.find((x) => x.id === t.device_id) || {};
+          return String(d.name || '').includes(device) || this.deviceName(t.device_id).includes(device) ||
+            String(t.device_id) === device;
+        });
+        return hits.length ? hits[0].id : null;
+      },
+      exprEnv() {
+        return {
+          tag: (ref) => {
+            const id = this.tagIdOfRef(ref);
+            return id === null ? undefined : this.valOf(id);
+          },
+          online: (name) => {
+            const n = String(name || '').trim();
+            const d = this.devices.find((x) => x.name === n || x.name.split('·')[0].trim() === n);
+            return !!d && (this.devState[d.id] || {}).status === 'online';
+          }
+        };
+      },
+      exprOf(w, kind) {
+        const e = w && w.options && w.options.expr;
+        return e && typeof e[kind] === 'string' ? e[kind].trim() : '';
+      },
+      evalExpr(w, kind, fallback) {
+        const src = this.exprOf(w, kind);
+        if (!src || !window.NEExpr) return fallback;
+        try {
+          return window.NEExpr.run(src, this.exprEnv());
+        } catch (e) {
+          return fallback;
+        }
+      },
+      exprVisible(w) {
+        const v = this.evalExpr(w, 'visible', true);
+        return !(v === false || v === 0 || v === '' || v === null || v === undefined);
+      },
+      exprColor(w) {
+        const c = this.evalExpr(w, 'color', '');
+        return typeof c === 'string' && /^(#|rgb|hsl|[a-z]+$)/i.test(c) ? c : '';
+      },
+      exprText(w) {
+        const t = this.evalExpr(w, 'text', '');
+        return t === '' || t === null || t === undefined ? w.title : String(t);
       },
       /* ---------------- 报警声 ---------------- */
       armAudio() {
