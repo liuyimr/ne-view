@@ -246,28 +246,40 @@
               <div class="row">
                 <select v-model.number="tagDeviceId" style="width:230px" @change="loadTags">
                   <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
+                  <option :value="0">计算点位（公式派生）</option>
                 </select>
-                <button class="btn" @click="importOpen = true">批量导入</button>
-                <button class="btn primary" :disabled="!tagDeviceId" @click="openTag()">+ 新增点位</button>
+                <button class="btn" @click="openImport" :disabled="!tagDeviceId">批量导入</button>
+                <button class="btn" @click="exportTags">导出 CSV</button>
+                <button class="btn" @click="openTemplates">模板</button>
+                <button class="btn primary" @click="openTag(null, tagDeviceId === 0 ? 'virtual' : 'device')">
+                  {{ tagDeviceId === 0 ? '+ 新增计算点位' : '+ 新增点位' }}
+                </button>
               </div>
             </div>
             <table class="data">
               <thead>
                 <tr>
-                  <th style="width:160px">名称</th><th style="width:150px">地址</th><th style="width:110px">类型</th>
+                  <th style="width:160px">名称</th><th style="width:150px">地址 / 公式</th><th style="width:110px">类型</th>
                   <th style="width:70px">单位</th><th style="width:60px">小数</th><th style="width:80px">缩放</th>
                   <th style="width:160px">报警上下限</th><th style="width:110px">选项</th><th class="right">操作</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!deviceTags.length"><td colspan="9" class="empty-row">该设备还没有点位</td></tr>
+                <tr v-if="!deviceTags.length">
+                  <td colspan="9" class="empty-row">{{ tagDeviceId === 0 ? '还没有计算点位，点右上角「新增计算点位」' : '该设备还没有点位' }}</td>
+                </tr>
                 <tr v-for="t in deviceTags" :key="t.id">
-                  <td>{{ t.name }}</td>
-                  <td class="mono">{{ t.address }}</td>
-                  <td class="muted">{{ t.data_type }}</td>
+                  <td>
+                    {{ t.name }}
+                    <span v-if="t.kind === 'virtual'" class="badge info" title="公式派生，不连设备">计算</span>
+                  </td>
+                  <td class="mono calc-cell" :title="t.kind === 'virtual' ? t.expr : t.address">
+                    {{ t.kind === 'virtual' ? t.expr : t.address }}
+                  </td>
+                  <td class="muted">{{ t.kind === 'virtual' ? '公式' : t.data_type }}</td>
                   <td class="muted">{{ t.unit }}</td>
                   <td class="num muted">{{ t.decimals }}</td>
-                  <td class="num muted">{{ t.scale }}</td>
+                  <td class="num muted">{{ t.kind === 'virtual' ? '—' : t.scale }}</td>
                   <td class="mono muted">
                     <span v-if="t.alarm_low !== null || t.alarm_high !== null">
                       {{ t.alarm_low ?? '—' }} ~ {{ t.alarm_high ?? '—' }}
@@ -519,6 +531,9 @@
                 <option value="">全部类型</option>
                 <option value="write">写值</option>
                 <option value="login">登录</option>
+                <option value="config">配置</option>
+                <option value="alarm">报警</option>
+                <option value="user">账号</option>
               </select>
               <select v-model="logFilter.username" @change="loadLogs(1)">
                 <option value="">全部用户</option>
@@ -570,7 +585,7 @@
         <div v-if="view === 'history'">
           <div class="card">
             <div class="card-hd">
-              <h3>历史曲线</h3>
+              <h3>趋势对比</h3>
               <div class="row">
                 <select v-model.number="histTag" style="width:260px" @change="loadHistory">
                   <option v-for="t in tags" :key="t.id" :value="t.id">{{ deviceName(t.device_id) }} · {{ t.name }}</option>
@@ -581,9 +596,33 @@
                   <option :value="24">最近 24 小时</option>
                   <option :value="168">最近 7 天</option>
                 </select>
+                <button class="btn" @click="exportHistory" :disabled="!histTag">导出 CSV</button>
               </div>
             </div>
+            <div class="cmp-pick">
+              <span class="muted">对比点位（最多 3 个）：</span>
+              <span class="cmp-chip" v-for="(c, i) in histCompare" :key="c">
+                {{ tagLabel(c) }}<b @click="removeCompare(i)" title="移除">×</b>
+              </span>
+              <select v-if="histCompare.length < 3" :value="''" @change="addCompare($event.target.value)">
+                <option value="">+ 添加对比点位</option>
+                <option v-for="t in tags" :key="t.id" :value="t.id"
+                        :disabled="t.id === histTag || histCompare.includes(t.id)">
+                  {{ deviceName(t.device_id) }} · {{ t.name }}
+                </option>
+              </select>
+            </div>
             <div id="histChart"></div>
+            <div class="cmp-stats">
+              <div class="cmp-stat" v-for="s in histSeries" :key="s.tag_id">
+                <i :style="{ background: s.color }"></i>
+                <span class="cs-name">{{ s.name }}</span>
+                <span class="cs-v">最小 {{ s.stats.min ?? '—' }}</span>
+                <span class="cs-v">最大 {{ s.stats.max ?? '—' }}</span>
+                <span class="cs-v">平均 {{ s.stats.avg ?? '—' }}</span>
+                <span class="cs-v muted">{{ s.stats.count || 0 }} 点</span>
+              </div>
+            </div>
             <div class="stat-row mt12">
               <div class="stat"><div class="k">最小值</div><div class="v">{{ histStats.min ?? '—' }}</div></div>
               <div class="stat"><div class="k">最大值</div><div class="v">{{ histStats.max ?? '—' }}</div></div>
@@ -677,6 +716,137 @@
                 <input type="file" accept="application/json" style="display:none" @change="restoreBackup">
               </label>
               <button class="btn sm" @click="runSelftest" :disabled="testingAll">{{ testingAll ? '自检中…' : '驱动自检' }}</button>
+            </div>
+          </div>
+
+          <!-- ---------- 报警推送 ---------- -->
+          <div class="card">
+            <div class="card-hd">
+              <h3>报警推送</h3>
+              <span class="hint">报警自动发到企业微信群 / 钉钉群 / 邮箱，不需要装任何插件</span>
+            </div>
+            <div class="nt-top">
+              <label class="sw">
+                <input type="checkbox" v-model="notify.enabled">
+                <span>启用报警推送</span>
+              </label>
+              <label class="sw">
+                <input type="checkbox" v-model="notify.on_clear">
+                <span>报警恢复时也推一条</span>
+              </label>
+            </div>
+            <div class="grid3">
+              <div class="field">
+                <label>推送等级</label>
+                <select v-model.number="notify.min_level">
+                  <option :value="1">低限及以上（全部）</option>
+                  <option :value="2">高限及以上</option>
+                  <option :value="3">只推高高限 / 低低限</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>合并窗口（秒）</label>
+                <input type="number" min="0" max="3600" v-model.number="notify.merge_sec">
+                <div class="tip">窗口内多条报警合成一条发，避免刷屏；0 = 不合并</div>
+              </div>
+              <div class="field">
+                <label>未确认升级（分钟）</label>
+                <input type="number" min="0" max="1440" v-model.number="notify.escalate_min">
+                <div class="tip">报警持续未确认超过这个时间，再提醒一次（每条只升一次）</div>
+              </div>
+            </div>
+            <div class="nt-top">
+              <label class="sw">
+                <input type="checkbox" v-model="notify.escalate_on">
+                <span>启用未确认升级提醒</span>
+              </label>
+              <label class="sw">
+                <input type="checkbox" v-model="notify.quiet_on">
+                <span>免打扰时段</span>
+              </label>
+              <input type="time" v-model="notify.quiet_start" style="width:110px" :disabled="!notify.quiet_on">
+              <span class="muted">至</span>
+              <input type="time" v-model="notify.quiet_end" style="width:110px" :disabled="!notify.quiet_on">
+            </div>
+
+            <div class="nt-ch">
+              <div class="nt-hd">
+                <label class="sw">
+                  <input type="checkbox" v-model="notify.wecom.on">
+                  <span>企业微信机器人</span>
+                </label>
+                <button class="btn sm" @click="testNotify('wecom')" :disabled="notifyTest.wecom">
+                  {{ notifyTest.wecom ? '发送中…' : '发测试消息' }}
+                </button>
+              </div>
+              <input v-model="notify.wecom.webhook" class="mono"
+                     placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…">
+              <div class="tip">群设置 → 群机器人 → 添加机器人，复制 Webhook 地址</div>
+            </div>
+
+            <div class="nt-ch">
+              <div class="nt-hd">
+                <label class="sw">
+                  <input type="checkbox" v-model="notify.dingtalk.on">
+                  <span>钉钉机器人</span>
+                </label>
+                <button class="btn sm" @click="testNotify('dingtalk')" :disabled="notifyTest.dingtalk">
+                  {{ notifyTest.dingtalk ? '发送中…' : '发测试消息' }}
+                </button>
+              </div>
+              <div class="grid2">
+                <input v-model="notify.dingtalk.webhook" class="mono"
+                       placeholder="https://oapi.dingtalk.com/robot/send?access_token=…">
+                <input v-model="notify.dingtalk.secret" class="mono"
+                       placeholder="加签密钥 SEC…（安全设置选「加签」时填）">
+              </div>
+              <div class="tip">安全设置选「自定义关键词」时，标题里的 NE-View 就是关键词</div>
+            </div>
+
+            <div class="nt-ch">
+              <div class="nt-hd">
+                <label class="sw">
+                  <input type="checkbox" v-model="notify.mail.on">
+                  <span>邮件</span>
+                </label>
+                <button class="btn sm" @click="testNotify('mail')" :disabled="notifyTest.mail">
+                  {{ notifyTest.mail ? '发送中…' : '发测试邮件' }}
+                </button>
+              </div>
+              <div class="grid3">
+                <div class="field"><label>SMTP 服务器</label><input v-model="notify.mail.host" placeholder="smtp.exmail.qq.com"></div>
+                <div class="field"><label>端口</label><input type="number" v-model.number="notify.mail.port" placeholder="465"></div>
+                <div class="field">
+                  <label>加密方式</label>
+                  <select v-model="notify.mail.ssl">
+                    <option :value="true">SSL（465）</option>
+                    <option :value="false">STARTTLS（587 / 25）</option>
+                  </select>
+                </div>
+                <div class="field"><label>账号</label><input v-model="notify.mail.user" placeholder="alarm@your.com"></div>
+                <div class="field">
+                  <label>密码 / 授权码</label>
+                  <input type="password" v-model="notify.mail.password" placeholder="留空表示不修改">
+                </div>
+                <div class="field"><label>收件人</label><input v-model="notify.mail.to" placeholder="a@x.com,b@x.com"></div>
+              </div>
+              <div class="tip">QQ / 163 邮箱请用「授权码」而不是登录密码</div>
+            </div>
+
+            <div class="row" style="margin-top:10px">
+              <button class="btn primary" @click="saveNotify" :disabled="notifyBusy">{{ notifyBusy ? '保存中…' : '保存推送设置' }}</button>
+              <span class="muted" v-if="notifyMsg">{{ notifyMsg }}</span>
+            </div>
+
+            <div class="nt-log" v-if="notifyLog.length">
+              <div class="nt-log-hd">最近发送记录</div>
+              <div class="nt-log-row" v-for="r in notifyLog" :key="r.id">
+                <span class="nt-ok" :class="{ bad: !r.ok }">{{ r.ok ? '成功' : '失败' }}</span>
+                <span class="muted">{{ fmtTime(r.ts) }}</span>
+                <span>{{ r.channel_cn }}</span>
+                <span class="nt-title">{{ r.title }}</span>
+                <span class="muted nt-detail">{{ r.detail }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -847,44 +1017,90 @@
         <div class="field"><label>点位名称</label><input v-model="tagForm.name" placeholder="例如：电机温度"></div>
         <div class="field">
           <label>数据类型</label>
-          <select v-model="tagForm.data_type">
+          <select v-model="tagForm.data_type" :disabled="tagForm.kind === 'virtual'">
             <option v-for="t in typeOptions" :key="t.value" :value="t.value">{{ t.label }}</option>
           </select>
         </div>
       </div>
       <div class="field">
-        <label class="lblrow">地址
-          <button class="qbtn" type="button" @click="openAddrHelp" title="地址怎么写？点这里看示例">?</button>
-          <span class="lbl-note">按 {{ tagDriver.name || '当前驱动' }} 的写法</span>
-        </label>
-        <input v-model="tagForm.address" :placeholder="((tagDriver.addr_help || [])[0] || {}).value || '地址'" class="mono">
-        <div class="addr-quick" v-if="tagDriver.addr_help && tagDriver.addr_help.length">
-          <span class="aq-t">试试</span>
-          <button class="aq" type="button" v-for="h in tagDriver.addr_help.slice(0, 4)" :key="h.value"
-                  @click="tagForm.address = h.value" :title="h.note">{{ h.value }}</button>
-          <button class="aq more" type="button" @click="openAddrHelp">更多写法 →</button>
+        <label>点位类型</label>
+        <div class="kind-picks">
+          <label><input type="radio" value="device" v-model="tagForm.kind" style="width:auto;margin-right:6px">设备点位</label>
+          <label><input type="radio" value="virtual" v-model="tagForm.kind" style="width:auto;margin-right:6px">计算点位（公式派生）</label>
+          <span class="hint-inline">计算点位不连设备，用其它点位算出新值，同样能入历史、报警、上大屏</span>
         </div>
-        <div class="tip warn" v-if="addrWarn">⚠ {{ addrWarn }}</div>
-        <div class="tip alias" v-if="addrAlias">{{ addrAlias }}</div>
-        <div class="tip">{{ tagDriver.address_hint }}</div>
       </div>
-      <div class="grid2">
+
+      <template v-if="tagForm.kind !== 'virtual'">
         <div class="field">
-          <label>字节序 / 字序</label>
-          <select v-model="tagForm.word_order">
-            <option value="auto">自动（推荐）</option>
-            <option value="big">高字在前（Big）</option>
-            <option value="little">低字在前（Little）</option>
-          </select>
+          <label class="lblrow">地址
+            <button class="qbtn" type="button" @click="openAddrHelp" title="地址怎么写？点这里看示例">?</button>
+            <span class="lbl-note">按 {{ tagDriver.name || '当前驱动' }} 的写法</span>
+          </label>
+          <input v-model="tagForm.address" :placeholder="((tagDriver.addr_help || [])[0] || {}).value || '地址'" class="mono">
+          <div class="addr-quick" v-if="tagDriver.addr_help && tagDriver.addr_help.length">
+            <span class="aq-t">试试</span>
+            <button class="aq" type="button" v-for="h in tagDriver.addr_help.slice(0, 4)" :key="h.value"
+                    @click="tagForm.address = h.value" :title="h.note">{{ h.value }}</button>
+            <button class="aq more" type="button" @click="openAddrHelp">更多写法 →</button>
+          </div>
+          <div class="tip warn" v-if="addrWarn">⚠ {{ addrWarn }}</div>
+          <div class="tip alias" v-if="addrAlias">{{ addrAlias }}</div>
+          <div class="tip">{{ tagDriver.address_hint }}</div>
         </div>
-        <div class="field"><label>单位</label><input v-model="tagForm.unit" placeholder="℃ / MPa / kW"></div>
-      </div>
-      <div class="grid3">
-        <div class="field"><label>小数位</label><input type="number" min="0" max="4" v-model.number="tagForm.decimals"></div>
-        <div class="field"><label>缩放系数</label><input type="number" step="0.001" v-model.number="tagForm.scale"></div>
-        <div class="field"><label>偏移量</label><input type="number" step="0.001" v-model.number="tagForm.offset"></div>
-      </div>
-      <div class="formula">工程值 = 原始值 × 缩放系数 + 偏移量</div>
+        <div class="grid2">
+          <div class="field">
+            <label>字节序 / 字序</label>
+            <select v-model="tagForm.word_order">
+              <option value="auto">自动（推荐）</option>
+              <option value="big">高字在前（Big）</option>
+              <option value="little">低字在前（Little）</option>
+            </select>
+          </div>
+          <div class="field"><label>单位</label><input v-model="tagForm.unit" placeholder="℃ / MPa / kW"></div>
+        </div>
+        <div class="grid3">
+          <div class="field"><label>小数位</label><input type="number" min="0" max="4" v-model.number="tagForm.decimals"></div>
+          <div class="field"><label>缩放系数</label><input type="number" step="0.001" v-model.number="tagForm.scale"></div>
+          <div class="field"><label>偏移量</label><input type="number" step="0.001" v-model.number="tagForm.offset"></div>
+        </div>
+        <div class="formula">工程值 = 原始值 × 缩放系数 + 偏移量</div>
+      </template>
+
+      <template v-else>
+        <div class="field">
+          <label class="lblrow">计算公式
+            <button class="qbtn" type="button" @click="exprHelpOpen = true" title="公式怎么写？点这里看示例">?</button>
+            <span class="lbl-note">引用写成 tag("设备名.点位名")</span>
+          </label>
+          <textarea v-model="tagForm.expr" class="mono" style="min-height:84px"
+                    placeholder='例：round(tag("1# 装配线 · S7-1500.电机温度") * 1.8 + 32, 1)'></textarea>
+          <div class="addr-quick">
+            <span class="aq-t">示例</span>
+            <button class="aq" type="button" @click="useExpr('tag(&quot;设备名.点位名&quot;)')">读点位</button>
+            <button class="aq" type="button" @click="useExpr('round(tag(&quot;A&quot;) * 100 / tag(&quot;B&quot;), 1)')">算比例</button>
+            <button class="aq" type="button" @click="useExpr('online(&quot;设备名&quot;) ? 1 : 0')">设备在线</button>
+            <button class="aq more" type="button" @click="exprHelpOpen = true">函数说明 →</button>
+          </div>
+          <div class="row" style="padding:6px 0 0">
+            <button class="btn sm" type="button" @click="checkCalc" :disabled="calcCheck.busy">
+              {{ calcCheck.busy ? '校验中…' : '校验公式' }}
+            </button>
+            <span class="hint-inline" v-if="calcCheck.ok === true">✓ 公式可用，引用的点位都找到了</span>
+          </div>
+          <div class="tip warn" v-if="calcCheck.ok === false">✗ {{ calcCheck.error }}</div>
+          <div class="calc-deps" v-if="calcCheck.refs && calcCheck.refs.length">
+            <span class="cd-t">依赖</span>
+            <span v-for="r in calcCheck.refs" :key="r.ref" class="chip" :class="{ bad: !r.ok }"
+                  :title="r.ref">{{ r.tag_name || r.ref }}{{ r.ok ? '' : '（找不到）' }}</span>
+          </div>
+          <div class="tip">同名的点位请写全「设备名.点位名」；计算点位之间可以互相引用，但不能成环。</div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label>单位</label><input v-model="tagForm.unit" placeholder="℃ / MPa / kW"></div>
+          <div class="field"><label>小数位</label><input type="number" min="0" max="4" v-model.number="tagForm.decimals"></div>
+        </div>
+      </template>
 
       <div class="card-hd" style="margin-top:6px"><h3>报警阈值</h3><span class="hint">留空表示不启用该级报警</span></div>
       <div class="grid4" style="margin-top:10px">
@@ -900,9 +1116,9 @@
       <div class="formula">延时：越限要连续保持这么久才报警，躲开瞬时抖动。回差：报警后要回落超过这个量才恢复，避免在阈值附近反复报。都填 0 就是原来的边沿报警。</div>
       <div class="row" style="padding:2px 0 4px">
         <label><input type="checkbox" v-model="tagForm.record" style="width:auto;margin-right:6px">记录历史</label>
-        <label style="margin-left:16px"><input type="checkbox" v-model="tagForm.writable" style="width:auto;margin-right:6px">允许写入</label>
+        <label v-if="tagForm.kind !== 'virtual'" style="margin-left:16px"><input type="checkbox" v-model="tagForm.writable" style="width:auto;margin-right:6px">允许写入</label>
       </div>
-      <div class="field" v-if="tagForm.writable" style="margin-top:2px">
+      <div class="field" v-if="tagForm.writable && tagForm.kind !== 'virtual'" style="margin-top:2px">
         <label>允许写值的角色</label>
         <div class="role-picks">
           <label v-for="r in [{k:'operator',n:'操作员'},{k:'engineer',n:'工程师'},{k:'admin',n:'管理员'}]" :key="r.k">
@@ -953,20 +1169,164 @@
     </div>
   </div>
 
+  <!-- ================= 公式说明 ================= -->
+  <div class="mask" v-if="exprHelpOpen">
+    <div class="modal wide">
+      <div class="modal-hd"><h3>计算点位公式怎么写</h3><span class="close" @click="exprHelpOpen = false">✕</span></div>
+      <p class="addr-lead">计算点位用公式从别的点位算出来，不需要连设备。点「用这个」直接填进公式框。</p>
+      <div class="expr-help">
+        <div class="eh-row" v-for="h in exprHelp" :key="h.code">
+          <code>{{ h.code }}</code>
+          <span>{{ h.note }}</span>
+          <button class="btn sm" type="button" @click="useExpr(h.code); exprHelpOpen = false">用这个</button>
+        </div>
+      </div>
+      <div class="addr-tips">
+        <div class="at-hd">函数与运算符</div>
+        <ul>
+          <li><b>tag("设备名.点位名")</b> 或 <b>tag("点位名")</b>：读当前值；点位名全项目唯一时可省略设备名</li>
+          <li><b>online("设备名")</b>：设备在线返回 true</li>
+          <li><b>round(值, 小数位)</b> / <b>abs</b> / <b>min</b> / <b>max</b> / <b>int</b> / <b>float</b> / <b>len</b></li>
+          <li><b>now()</b> 当前时间文本、<b>timestamp()</b> 毫秒时间戳、<b>param("参数")</b> 取页面 URL 参数</li>
+          <li>运算符：+ - * / %、&gt; &lt; &gt;= &lt;= == !=、&amp;&amp; || !、三元 a ? b : c</li>
+          <li>计算点位可以引用别的计算点位，但不能互相成环；引用的点位没有数据时，这个点位显示「—」</li>
+        </ul>
+      </div>
+      <div class="modal-ft"><button class="btn" @click="exprHelpOpen = false">知道了</button></div>
+    </div>
+  </div>
+
   <!-- ================= 批量导入 ================= -->
   <div class="mask" v-if="importOpen">
-    <div class="modal">
+    <div class="modal wide">
       <div class="modal-hd"><h3>批量导入点位</h3><span class="close" @click="importOpen = false">✕</span></div>
       <div class="field">
-        <label>每行一个点位，格式：名称, 地址, 类型, 单位, 小数位</label>
-        <textarea v-model="importText" style="min-height:180px"
-          placeholder="电机温度, 40001, float32, ℃, 1&#10;主轴转速, HR10, uint16, r/min, 0&#10;运行状态, 00001, bool, , 0"></textarea>
-        <div class="tip">类型可省略（默认按地址自动判断）；以 # 开头的行会被忽略，方便写注释</div>
+        <label class="lblrow">CSV 内容
+          <span class="lbl-note">可以直接粘贴，也可以选文件（Excel 里另存为 CSV 就行）</span>
+        </label>
+        <label class="file-pick">
+          <input type="file" accept=".csv,text/csv,.txt,.tsv" @change="readCsvFile">
+          <span>选择 CSV 文件…</span>
+        </label>
+        <textarea v-model="importText" class="mono" style="min-height:150px"
+          placeholder="名称,地址,类型,单位,小数&#10;电机温度,40001,float32,℃,1&#10;主轴转速,HR10,uint16,r/min,0&#10;运行状态,00001,bool,,0"></textarea>
+        <div class="tip">
+          列名认：设备 / 名称 / 地址 / 类型 / 单位 / 小数 / 缩放 / 偏移 / 可写 / 记录 / 报警 /
+          高高限 / 高限 / 低限 / 低低限 / 报警延时 / 回差 / 公式。填了「公式」就按计算点位导入，不用地址。
+          只写「名称,地址」两列也能导入，以 # 开头的行为注释。
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="field">
+          <label>导入方式</label>
+          <select v-model="importMode">
+            <option value="append">只新增（同名跳过）</option>
+            <option value="update">同名覆盖更新</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>默认导入到</label>
+          <div class="muted" style="font-size:12px;padding-top:8px">
+            {{ (devices.find(d => d.id === tagDeviceId) || {}).name || '按 CSV 里的「设备」列匹配' }}
+          </div>
+        </div>
+      </div>
+      <div class="import-preview" v-if="importPreview">
+        <div class="ip-hd">
+          预览：新增 <b>{{ importPreview.created }}</b> · 更新 <b>{{ importPreview.updated }}</b>
+          · 跳过 <b>{{ importPreview.skipped }}</b> · 共 {{ importPreview.total }} 行
+        </div>
+        <div class="ip-row" v-for="(p, i) in (importPreview.preview || []).slice(0, 8)" :key="i">
+          <span class="ip-act" :class="p.action">{{ p.action === 'create' ? '新增' : (p.action === 'update' ? '更新' : '跳过') }}</span>
+          <span class="ip-name">{{ p.name }}</span>
+          <span class="ip-addr mono">{{ p.expr || p.address }}</span>
+        </div>
+        <div class="tip warn" v-if="importPreview.errors && importPreview.errors.length">
+          {{ importPreview.errors.slice(0, 5).join('；') }}
+        </div>
       </div>
       <div class="modal-ft">
         <button class="btn" @click="importOpen = false">取消</button>
-        <button class="btn primary" @click="doImport">导入</button>
+        <button class="btn" @click="previewImport" :disabled="importBusy">预览</button>
+        <button class="btn primary" @click="doImport" :disabled="importBusy">
+          {{ importBusy ? '导入中…' : '导入' }}
+        </button>
       </div>
+    </div>
+  </div>
+
+  <!-- ================= 点位模板 ================= -->
+  <div class="mask" v-if="tplOpen">
+    <div class="modal wide">
+      <div class="modal-hd"><h3>点位模板</h3><span class="close" @click="tplOpen = false">✕</span></div>
+      <div class="tpl-tabs">
+        <button class="tpl-tab" :class="{ on: tplTab === 'apply' }" @click="tplTab = 'apply'">套用模板</button>
+        <button class="tpl-tab" :class="{ on: tplTab === 'save' }" @click="tplTab = 'save'">存为模板</button>
+      </div>
+      <template v-if="tplTab === 'apply'">
+        <div class="tag-tpl-grid">
+          <button class="tag-tpl" v-for="t in tplList" :key="t.id"
+                  :class="{ on: tplPick && tplPick.id === t.id }" @click="pickTpl(t)">
+            <span class="tt-name">
+              {{ t.name }}
+              <span v-if="t.builtin" class="badge info">内置</span>
+            </span>
+            <span class="tt-note">{{ t.note || '（无说明）' }}</span>
+            <span class="tt-meta">{{ (t.tags || []).length }} 个点位<span v-if="t.driver"> · {{ t.driver }}</span></span>
+          </button>
+          <div v-if="!tplList.length" class="empty-row">还没有模板</div>
+        </div>
+        <div v-if="tplPick" class="tpl-apply">
+          <div class="grid2">
+            <div class="field">
+              <label>导入到已有设备</label>
+              <select v-model.number="tplForm.device_id">
+                <option :value="null">（不选，改成新建）</option>
+                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>或按模板新建设备</label>
+              <input v-model="tplForm.new_device_name"
+                     :placeholder="tplPick.driver ? '新设备名称' : '该模板没有驱动配置，只能导入到已有设备'">
+            </div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label>名称前缀（可选）</label><input v-model="tplForm.name_prefix" placeholder="例如：2#表."></div>
+            <div class="field">
+              <label>地址替换（可选）</label>
+              <div class="row">
+                <input v-model="tplForm.address_from" class="mono" placeholder="4000">
+                <span class="muted">→</span>
+                <input v-model="tplForm.address_to" class="mono" placeholder="4100">
+              </div>
+            </div>
+          </div>
+          <div class="tip">同名的点位会自动跳过，不会重复建；地址替换只换开头，例如 40001 → 41001。</div>
+          <div class="modal-ft">
+            <button class="btn danger" v-if="!tplPick.builtin" @click="removeTpl(tplPick)">删除模板</button>
+            <button class="btn primary" @click="applyTpl" :disabled="tplApplyBusy">
+              {{ tplApplyBusy ? '导入中…' : '套用' }}
+            </button>
+          </div>
+        </div>
+        <div class="modal-ft" v-if="!tplPick">
+          <button class="btn" @click="tplOpen = false">关闭</button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="field"><label>模板名称</label><input v-model="tplSave.name" placeholder="例如：1# 电表点位"></div>
+        <div class="field"><label>备注（可选）</label><input v-model="tplSave.note" placeholder="说明这套点位用在哪台设备"></div>
+        <div class="tip">
+          把当前设备「{{ (devices.find(d => d.id === tagDeviceId) || {}).name || '—' }}」的
+          {{ tags.filter(t => t.device_id === tagDeviceId).length }} 个点位存成模板，下次同型号设备一键套用。
+          存的是点位定义（名称 / 地址 / 类型 / 单位 / 报警阈值），不含采集数据。
+        </div>
+        <div class="modal-ft">
+          <button class="btn" @click="tplOpen = false">关闭</button>
+          <button class="btn primary" @click="saveTpl" :disabled="!tagDeviceId">保存模板</button>
+        </div>
+      </template>
     </div>
   </div>
 
@@ -1024,6 +1384,13 @@
               <input type="checkbox" :value="t.id" v-model="widgetForm.tags">{{ t.name }}
               <span class="muted" style="font-size:11px">（{{ t.address }}）</span>
               <span v-if="t.writable" style="color:#38bdf8;font-size:11px">可写</span>
+            </label>
+          </template>
+          <template v-if="calcTags.length">
+            <div class="grp">计算点位</div>
+            <label v-for="t in calcTags" :key="t.id">
+              <input type="checkbox" :value="t.id" v-model="widgetForm.tags">{{ t.name }}
+              <span class="muted" style="font-size:11px">（公式）</span>
             </label>
           </template>
           <div v-if="!tags.length" class="grp">还没有点位</div>

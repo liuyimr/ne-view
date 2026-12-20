@@ -41,9 +41,11 @@ CREATE TABLE IF NOT EXISTS devices (
 
 CREATE TABLE IF NOT EXISTS tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    device_id INTEGER NOT NULL,
+    device_id INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL,
-    address TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'device',
+    expr TEXT NOT NULL DEFAULT '',
     data_type TEXT NOT NULL DEFAULT 'auto',
     word_order TEXT NOT NULL DEFAULT 'auto',
     scale REAL NOT NULL DEFAULT 1,
@@ -62,6 +64,15 @@ CREATE TABLE IF NOT EXISTS tags (
     sort INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tags_device ON tags(device_id);
+
+CREATE TABLE IF NOT EXISTS tag_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'tags',
+    note TEXT DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER DEFAULT 0
+);
 
 CREATE TABLE IF NOT EXISTS screens (
     id INTEGER PRIMARY KEY,
@@ -123,6 +134,16 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS notify_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    channel TEXT DEFAULT '',
+    ok INTEGER DEFAULT 1,
+    title TEXT DEFAULT '',
+    detail TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_notify_ts ON notify_log(ts);
 
 CREATE TABLE IF NOT EXISTS scripts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -368,6 +389,19 @@ def seed_demo() -> None:
                 (dev_id, name, sim, dtype, dec, unit, sim, record, high, low, sort, writable),
             )
             sort += 1
+
+    # 计算点位示例：不连设备，靠其它点位算出来（演示用，可随手删掉）
+    calc_rows = [
+        ("综合效率", "round(tag(\"1# 装配线 · S7-1500.良品率\") * "
+                    "tag(\"1# 装配线 · S7-1500.设备负载\") / 100, 1)", "%", 1, None),
+        ("空压机压力裕度", "round(0.85 - tag(\"2# 空压机组 · FX5U.排气压力\"), 3)", "MPa", 3, 0.25),
+    ]
+    for sort, (name, expr, unit, dec, high) in enumerate(calc_rows):
+        execute(
+            "INSERT INTO tags(device_id,name,address,kind,expr,data_type,decimals,unit,record,"
+            "sort,alarm_enabled,alarm_high,writable) VALUES(0,?,'','virtual',?,'float64',?,?,1,?,?,?,0)",
+            (name, expr, dec, unit, sort, 1 if high is not None else 0, high),
+        )
 
 
 def seed_widgets() -> None:

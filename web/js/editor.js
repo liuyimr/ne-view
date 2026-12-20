@@ -272,7 +272,12 @@
             if (a.act === 'toast') return String(a.text || '').trim() !== '';
             if (a.act === 'sound') return a.kind === 'beep' || String(a.text || '').trim() !== '';
             if (['write', 'pulse', 'hold', 'release'].includes(a.act)) return !!a.tag;
-            if (a.act === 'nav') return !!a.screen;
+            if (a.act === 'nav') {
+              if (!a.screen) return false;
+              const p = String(a.params || '').trim();
+              if (p) a.params = p; else delete a.params;
+              return true;
+            }
             if (a.act === 'show' || a.act === 'hide') return !!a.widget;
             if (a.act === 'open_url') return String(a.url || '').trim() !== '';
             if (a.act === 'script') return !!a.id;
@@ -892,7 +897,7 @@
       },
       /* 切换动作类型时清掉不相关字段，避免上个动作的 tag/值一起存进去 */
       onActChange(a) {
-        ['tag', 'value', 'ms', 'max_ms', 'screen', 'widget', 'url', 'text', 'kind', 'id']
+        ['tag', 'value', 'ms', 'max_ms', 'screen', 'widget', 'url', 'text', 'kind', 'id', 'params']
           .forEach((k) => { delete a[k]; });
         if (a.act === 'sound') a.kind = 'beep';
         if (a.act === 'pulse') a.ms = 800;

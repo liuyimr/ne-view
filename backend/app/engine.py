@@ -7,13 +7,35 @@ import threading
 import time
 from typing import Any
 
-from . import db
+from . import calc, db, notify
 from .drivers import DriverError, create_driver
 
 ALARM_LEVELS = {"hihi": "高高限", "high": "高限", "low": "低限", "lolo": "低低限"}
 # 报警优先级：1 最高（高高限 / 低低限），2 高限，3 低限
 ALARM_PRIORITY = {"hihi": 1, "lolo": 1, "high": 2, "low": 3}
 RETRY_SECONDS = 5.0
+
+
+def _device_name(device_id: Any) -> str:
+    try:
+        row = db.one("SELECT name FROM devices WHERE id=?", (int(device_id),))
+    except (TypeError, ValueError):
+        return ""
+    return (row or {}).get("name") or ""
+
+
+def _notify_item(tag: dict, alarm: dict) -> dict:
+    """报警（或恢复）事件的推送载荷。"""
+    return {
+        "id": alarm.get("id"),
+        "tag_id": tag.get("id"),
+        "tag_name": tag.get("name") or "",
+        "device_name": _device_name(tag.get("device_id")),
+        "level": alarm.get("level") or "",
+        "value": alarm.get("value"),
+        "unit": tag.get("unit") or "",
+        "ts": alarm.get("ts") or int(time.time()),
+    }
 
 
 class Runtime:
@@ -32,6 +54,12 @@ class Runtime:
         self.history_q: queue.Queue = queue.Queue(maxsize=20000)
         self._hist_last: dict[int, tuple[float, Any]] = {}
         self.record_interval = 5.0
+        # 计算点位（kind='virtual'）：按依赖拓扑序求值，结果照样进 values / 报警 / 历史
+        self.calc_rows: list[dict] = []
+        self.calc_errors: dict[int, str] = {}
+        self.calc_index: dict[str, dict] = {"by_name": {}, "by_device": {}}
+        self.calc_devices: dict[str, int] = {}
+        self._calc_wake = threading.Event()
 
     # ---------------------------------------------------------- 生命周期
     def start(self) -> None:
@@ -44,6 +72,9 @@ class Runtime:
             self.record_interval = 5.0
         threading.Thread(target=self._history_writer, name="history-writer", daemon=True).start()
         threading.Thread(target=self._housekeeper, name="housekeeper", daemon=True).start()
+        self.reload_calc()
+        threading.Thread(target=self._calc_loop, name="calc-loop", daemon=True).start()
+        notify.start()
         for dev in db.query("SELECT * FROM devices"):
             self.reload_device(dev["id"])
 
@@ -104,6 +135,124 @@ class Runtime:
         if worker:
             worker.refresh_tags()
 
+    def after_tags_change(self, device_id: int = 0) -> None:
+        """点位增删改的统一收口：刷新设备线程的点位缓存 + 重建计算点位。"""
+        if device_id:
+            self.bump_tags(device_id)
+        self.reload_calc()
+
+    # ---------------------------------------------------------- 计算点位
+    def reload_calc(self) -> None:
+        """重建计算点位：依赖解析 + 拓扑排序。改公式、改点名、设备改名后都要来一次。"""
+        rows = db.query("SELECT * FROM tags WHERE kind='virtual' ORDER BY sort, id")
+        all_tags = db.query(
+            "SELECT t.id, t.name, COALESCE(d.name,'') AS device_name FROM tags t"
+            " LEFT JOIN devices d ON d.id = t.device_id"
+        )
+        by_name: dict[str, list[int]] = {}
+        by_device: dict[tuple[str, str], int] = {}
+        for r in all_tags:
+            by_name.setdefault(str(r["name"]), []).append(int(r["id"]))
+            dev_name = str(r.get("device_name") or "")
+            if dev_name:
+                by_device.setdefault((dev_name, str(r["name"])), int(r["id"]))
+        result = calc.plan(rows, by_name, by_device)
+        devices = {str(d["name"]): int(d["id"]) for d in db.query("SELECT id,name FROM devices")}
+        alive = {int(r["id"]) for r in rows}
+        with self.lock:
+            self.calc_rows = result["ordered"]
+            self.calc_errors = result["errors"]
+            self.calc_index = {"by_name": by_name, "by_device": by_device}
+            self.calc_devices = devices
+            # 删掉的虚拟点不能在 values 里留尸
+            for tid in [k for k, v in self.values.items()
+                        if v.get("device_id") == 0 and k not in alive]:
+                self.values.pop(tid, None)
+        # 公式错 / 引用丢失 / 循环引用：点位挂 bad 质量，大屏上能直接看出是哪个点的问题
+        now = int(time.time() * 1000)
+        for tid, msg in result["errors"].items():
+            self._set_calc(tid, None, "bad", msg, now)
+        self._calc_wake.set()
+
+    def _set_calc(self, tid: int, value: Any, quality: str, error: str, now: int) -> None:
+        with self.lock:
+            if quality != "good":
+                value = (self.values.get(tid) or {}).get("v")   # 保留最后好值，曲线不断档
+            self.values[tid] = {"v": value, "t": now, "q": quality, "device_id": 0, "e": error}
+
+    def recalc(self) -> None:
+        """一轮计算：按拓扑序求值，误差就地记到点位质量里，不影响其它点位。"""
+        rows = self.calc_rows
+        if not rows:
+            return
+        now = int(time.time() * 1000)
+        with self.lock:
+            snap = dict(self.values)
+            index = self.calc_index
+            devices = dict(self.devices)
+        dev_ids = self.calc_devices
+        local: dict[int, Any] = {}
+
+        def tag_fn(name: Any) -> Any:
+            tid = calc.resolve_ref(str(name), index["by_name"], index["by_device"])
+            if tid is None:
+                return None
+            if tid in local:
+                return local[tid]
+            return (snap.get(tid) or {}).get("v")
+
+        def online_fn(name: Any) -> bool:
+            did = dev_ids.get(str(name))
+            if did is None:
+                return False
+            return (devices.get(did) or {}).get("status") == "online"
+
+        env = {"tag": tag_fn, "online": online_fn}
+        for row in rows:
+            tid = int(row["id"])
+            ready = True
+            for dep in row.get("_deps") or []:
+                if dep in local:
+                    if local[dep] is None:
+                        ready = False
+                        break
+                    continue
+                cell = snap.get(dep) or {}
+                if cell.get("q") != "good" or cell.get("v") is None:
+                    ready = False
+                    break
+            if not ready:
+                local[tid] = None
+                self._set_calc(tid, None, "bad", "依赖点位暂无数据", now)
+                continue
+            try:
+                value = calc.normalize_value(calc.run(row.get("expr"), env))
+            except calc.ExprError as exc:
+                local[tid] = None
+                self._set_calc(tid, None, "bad", str(exc), now)
+                continue
+            except Exception as exc:        # noqa: BLE001 —— 一个公式出错不能拖垮整轮
+                local[tid] = None
+                self._set_calc(tid, None, "bad", f"{type(exc).__name__}: {exc}", now)
+                continue
+            if value is None:
+                local[tid] = None
+                self._set_calc(tid, None, "bad", "计算结果无效（除零或非数字）", now)
+                continue
+            local[tid] = value
+            self._set_calc(tid, value, "good", "", now)
+            self._check_alarm(row, value)
+            self._record(row, value)
+
+    def _calc_loop(self) -> None:
+        while True:
+            try:
+                self.recalc()
+            except Exception:               # noqa: BLE001
+                pass
+            self._calc_wake.wait(0.5)
+            self._calc_wake.clear()
+
     # ---------------------------------------------------------- 数据写入
     def apply(self, device_id: int, tags: list[dict], values: dict[int, Any], error: str = "") -> None:
         now = int(time.time() * 1000)
@@ -131,6 +280,8 @@ class Runtime:
             if tid in values:
                 self._check_alarm(tag, values[tid])
                 self._record(tag, values[tid])
+        if self.calc_rows:
+            self._calc_wake.set()          # 有新数据了，计算点位马上跟着重算
 
     def _record(self, tag: dict, value: Any) -> None:
         if not tag.get("record"):
@@ -168,6 +319,7 @@ class Runtime:
                 if left:
                     db.execute("UPDATE alarms SET cleared_at=? WHERE id=?",
                                (int(time.time()), left["id"]))
+                    notify.on_clear(_notify_item(tag, left))
             return
         try:
             v = float(value)
@@ -200,6 +352,7 @@ class Runtime:
                 db.execute("UPDATE alarms SET cleared_at=? WHERE id=?", (int(time.time()), current["id"]))
                 with self.lock:
                     self.alarms.pop(tid, None)
+                notify.on_clear(_notify_item(tag, current))
             return
 
         # 延时确认：越限要连续保持 delay 秒，抖动一下不报
@@ -237,6 +390,20 @@ class Runtime:
                 "priority": prio,
                 "shelved_until": 0,
             }
+
+        # 推送到企业微信 / 钉钉 / 邮件：只入队，发送在独立线程里做，不拖慢采集
+        notify.on_alarm({
+            "id": aid,
+            "tag_id": tid,
+            "tag_name": tag.get("name") or "",
+            "device_name": _device_name(tag.get("device_id")),
+            "level": level,
+            "value": v,
+            "unit": tag.get("unit") or "",
+            "message": msg,
+            "ts": now,
+            "priority": prio,
+        })
 
     def patch_alarm(self, alarm_id: int, **fields: Any) -> None:
         """确认 / 搁置后同步运行态，WebSocket 下一帧就能反映出来。"""

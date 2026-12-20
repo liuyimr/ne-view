@@ -57,6 +57,8 @@
         loginForm: { username: 'admin', password: '', remember: true },
         pendingTag: null, pendingThen: null,
         writeDlg: { open: false, tag: null, value: '', busy: false, msg: '', state: '' },
+        /* 页面参数：从 URL 的 p.xxx 读入，切屏动作也能带过来，表达式用 param("xxx") 取 */
+        params: {},
         toasts: [], toastSeq: 0
       };
     },
@@ -239,8 +241,18 @@
             const n = String(name || '').trim();
             const d = this.devices.find((x) => x.name === n || x.name.split('·')[0].trim() === n);
             return !!d && (this.devState[d.id] || {}).status === 'online';
-          }
+          },
+          param: (key) => this.params[String(key)],
         };
+      },
+      /* URL 里的 p.xxx（供跳转后目标屏取值），例：?screen=2&p.line=1%23线 */
+      readUrlParams() {
+        const q = new URLSearchParams(location.search);
+        const out = {};
+        q.forEach((v, k) => {
+          if (k.startsWith('p.') && k.length > 2) out[k.slice(2)] = v;
+        });
+        return out;
       },
       exprOf(w, kind) {
         const e = w && w.options && w.options.expr;
@@ -657,7 +669,11 @@
       applySteps(steps) {
         steps.forEach((s) => {
           if (!s) return;
-          if (s.act === 'nav') this.loadScreen(s.screen);
+          if (s.act === 'nav') {
+            /* 切屏动作可带参数：目标屏用 param("名称") 取，刷新也不丢 */
+            if (s.params && typeof s.params === 'object') this.params = Object.assign({}, s.params);
+            this.loadScreen(s.screen);
+          }
           else if (s.act === 'show') this.setWidgetHidden(s.widget, false);
           else if (s.act === 'hide') this.setWidgetHidden(s.widget, true);
           else if (s.act === 'open_url' && s.url) window.open(s.url, '_blank', 'noopener');
@@ -1050,6 +1066,7 @@
         const q = new URLSearchParams(location.search);
         const want = parseInt(q.get('screen') || '1', 10);
         this.screenId = Number.isNaN(want) || want < 1 ? 1 : want;
+        this.params = this.readUrlParams();
         const res = await fetch('/api/monitor/bootstrap?screen_id=' + this.screenId,
           { headers: this.authHeaders() });
         const boot = await res.json();
@@ -1074,7 +1091,10 @@
       },
 
       /* ---------- 多屏 ---------- */
-      async loadScreen(id) {
+      /* params 传对象=替换，传 null=清空，不传=沿用当前（切屏动作带参时用） */
+      async loadScreen(id, params) {
+        if (params === null) this.params = {};
+        else if (params && typeof params === 'object') this.params = Object.assign({}, params);
         try {
           const r = await fetch('/api/screen?screen_id=' + id, { headers: this.authHeaders() });
           if (r.status === 403) { this.toast('当前账号没有这块屏幕的查看权限', 'err'); return; }
@@ -1086,6 +1106,12 @@
         } catch (e) { /* 保持旧屏，等下一轮轮询 */ }
         const url = new URL(location.href);
         url.searchParams.set('screen', String(this.screenId));
+        Array.from(url.searchParams.keys()).forEach((k) => {
+          if (k.startsWith('p.')) url.searchParams.delete(k);
+        });
+        Object.keys(this.params || {}).forEach((k) => {
+          url.searchParams.set('p.' + k, String(this.params[k]));
+        });
         history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
       },
       screenLabel(s) { return s.name || ('第 ' + s.id + ' 屏'); },
@@ -1097,7 +1123,7 @@
           this.rotateTimer = setInterval(() => {
             const ids = this.screens.map((s) => s.id);
             const i = ids.indexOf(this.screenId);
-            this.loadScreen(ids[(i + 1) % ids.length]);
+            this.loadScreen(ids[(i + 1) % ids.length], null);
           }, sec * 1000);
         }
       },
@@ -1118,13 +1144,13 @@
         const i = ids.indexOf(this.screenId);
         const n = ids.length;
         const next = ids[((i + delta) % n + n) % n];
-        this.loadScreen(next);
+        this.loadScreen(next, null);
         this.revealPager();
       },
-      firstScreen() { this.screens.length && this.loadScreen(this.screens[0].id); this.revealPager(); },
+      firstScreen() { this.screens.length && this.loadScreen(this.screens[0].id, null); this.revealPager(); },
       lastScreen() {
         const n = this.screens.length;
-        n && this.loadScreen(this.screens[n - 1].id);
+        n && this.loadScreen(this.screens[n - 1].id, null);
         this.revealPager();
       },
       onKey(e) {
@@ -1143,7 +1169,11 @@
         if (t) {
           localStorage.setItem('ne_screen_token', t);
           this.authToken = t;
-          history.replaceState(null, '', location.pathname);
+          /* 只摘掉 token，保留 screen 与 p.* 业务参数 */
+          const u = new URL(location.href);
+          u.searchParams.delete('token');
+          const qs = u.searchParams.toString();
+          history.replaceState(null, '', u.pathname + (qs ? '?' + qs : ''));
         }
         if (!this.authToken) return;
         try {

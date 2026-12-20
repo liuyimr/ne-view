@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from . import db, engine
+from . import calc
 from . import scripts as scripting
 
 # 动作白名单（编辑器只允许这些，服务端也只认这些）
@@ -32,6 +33,8 @@ MAX_ACTIONS = 10          # 单次事件最多 10 个动作
 MAX_WRITES = 5            # 其中写值类最多 5 个
 MAX_DELAY_MS = 5000       # 单链累计延时上限
 EVENT_GAP_MS = 500        # 同一账号同一组件同一事件的最小间隔
+PARAM_MAX = 8             # 切屏动作最多带 8 个参数
+PARAM_LEN = 200           # 单个参数字符上限
 
 # 按住会话：tag_id -> 会话
 _HOLDS: dict[int, dict] = {}
@@ -68,6 +71,86 @@ def _widget_events(widget: dict) -> dict:
             opts = {}
     ev = (opts or {}).get("events") or {}
     return ev if isinstance(ev, dict) else {}
+
+
+# ------------------------------------------------------------------ 切屏参数
+def _live_tag(ref: Any) -> Any:
+    """按「设备名.点位名」或点位名取实时值，取不到给 None。"""
+    text = str(ref or "").strip()
+    if not text:
+        return None
+    rows = db.query("SELECT id FROM tags WHERE name=?", (text,))
+    if not rows and "." in text:
+        dev, _, name = text.rpartition(".")
+        rows = db.query(
+            "SELECT t.id FROM tags t JOIN devices d ON d.id=t.device_id "
+            "WHERE t.name=? AND d.name=?", (name.strip(), dev.strip()))
+    if len(rows) != 1:
+        return None
+    one = engine.runtime.values.get(int(rows[0]["id"])) or {}
+    return one.get("v")
+
+
+def _fmt_param(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, float):
+        if value != value:            # NaN
+            return ""
+        return ("%g" % value)
+    return str(value)[:PARAM_LEN]
+
+
+_EXPR_MARKS = ("tag(", "read(", "param(", "online(", "now(", "timestamp(",
+               "abs(", "min(", "max(", "round(", "int(", "float(", "len(")
+
+
+def eval_param_text(raw: Any, ctx: dict | None = None) -> str:
+    """把动作里的参数值转成字符串：支持字面量，也支持 tag("...") 这类表达式。
+
+    参数是给人看的上下文（比如设备名），求值失败就按原文传，不阻断整条动作链。
+    """
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return ""
+    if text[0] in "\"'" and text[-1] == text[0] and len(text) > 1:
+        return text[1:-1][:PARAM_LEN]
+    looks_expr = any(m in text for m in _EXPR_MARKS)
+    if not looks_expr and not any(op in text for op in (" ? ", " : ", "+", "&&", "||")):
+        return text[:PARAM_LEN]
+    try:
+        val = calc.run(text, {
+            "tag": _live_tag, "read": _live_tag,
+            "params": ctx or {},
+        })
+    except Exception:                  # noqa: BLE001
+        return text[:PARAM_LEN]
+    return _fmt_param(val)
+
+
+def parse_nav_params(raw: Any, ctx: dict | None = None) -> dict:
+    """解析切屏动作的 params：可以是 dict，或每行 key=值 的文本。"""
+    out: dict[str, str] = {}
+    if not raw:
+        return out
+    if isinstance(raw, dict):
+        items = list(raw.items())
+    else:
+        items = []
+        for line in str(raw).replace("\r", "").split("\n"):
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            items.append((k.strip(), v.strip()))
+    for key, val in items:
+        key = str(key or "").strip()
+        if not key or len(out) >= PARAM_MAX:
+            continue
+        out[key[:32]] = eval_param_text(val, ctx)
+    return out
 
 
 # ------------------------------------------------------------------ 按住 jog
@@ -225,7 +308,7 @@ def normalize_actions(raw: Any) -> list[dict]:
             continue
         one = {"act": act, "on": item.get("on", 1) not in (0, False, "0", "false")}
         for k in ("tag", "value", "ms", "max_ms", "screen", "widget", "url", "text",
-                  "title", "kind", "id", "msg"):
+                  "title", "kind", "id", "msg", "params"):
             if k in item:
                 one[k] = item[k]
         out.append(one)
@@ -372,7 +455,15 @@ def run_chain(widget: dict, event: str, user: dict | None, ip: str,
                 sid = int(act.get("screen") or 0)
                 if not sid or not db.one("SELECT id FROM screens WHERE id=?", (sid,)):
                     return {"ok": False, "steps": steps, "results": results, "error": f"{label}：目标屏幕不存在"}
-                steps.append({"act": "nav", "screen": sid})
+                step = {"act": "nav", "screen": sid}
+                pinfo = parse_nav_params(act.get("params")) if act.get("params") else {}
+                if pinfo:
+                    step["params"] = pinfo
+                steps.append(step)
+                if pinfo:
+                    results.append({"act": kind, "ok": True,
+                                    "msg": "带参数 " + ", ".join(pinfo.keys())})
+                    continue
             elif kind in ("show", "hide"):
                 wid = int(act.get("widget") or 0)
                 row = db.one("SELECT id, screen_id, title FROM widgets WHERE id=?", (wid,))

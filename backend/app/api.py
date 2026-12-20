@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import db, engine, events, templates, wizard
+from . import calc, db, engine, events, notify, tagio, templates, wizard
 from . import scripts as scripting
 from .config import DB_PATH, TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
@@ -30,7 +30,7 @@ ROLE_NAMES = {"admin": "管理员", "engineer": "工程师", "operator": "操作
 ROLE_KEYS = tuple(ROLE_NAMES)
 
 TAG_COLUMNS = [
-    "name", "address", "data_type", "word_order", "scale", "offset", "decimals", "unit",
+    "name", "address", "kind", "expr", "data_type", "word_order", "scale", "offset", "decimals", "unit",
     "length", "writable", "write_roles", "record", "sim", "alarm_enabled", "alarm_hihi",
     "alarm_high", "alarm_low", "alarm_lolo", "alarm_delay", "alarm_deadband", "sort",
 ]
@@ -127,7 +127,9 @@ class DeviceIn(BaseModel):
 class TagIn(BaseModel):
     device_id: int | None = None
     name: str
-    address: str
+    address: str = ""
+    kind: str = "device"              # device = 真实设备点位，virtual = 计算点位
+    expr: str = ""
     data_type: str = "auto"
     word_order: str = "auto"
     scale: float = 1
@@ -152,6 +154,34 @@ class TagIn(BaseModel):
 class BatchTagsIn(BaseModel):
     device_id: int
     text: str
+
+
+class ExprIn(BaseModel):
+    expr: str = ""
+    exclude_id: int | None = None
+
+
+class CsvIn(BaseModel):
+    csv: str = ""
+    device_id: int | None = None
+    mode: str = "append"          # append 只新增 / update 同名覆盖
+    dry_run: bool = False
+
+
+class TagTemplateIn(BaseModel):
+    name: str
+    kind: str = "tags"            # tags 只存点位 / device 连驱动配置一起存
+    device_id: int | None = None
+    note: str = ""
+    tag_ids: list[int] = []
+
+
+class TagTemplateApplyIn(BaseModel):
+    device_id: int | None = None
+    name_prefix: str = ""
+    address_from: str = ""
+    address_to: str = ""
+    new_device_name: str = ""     # 填了就按模板里的驱动新建一台设备再导入
 
 
 class WidgetIn(BaseModel):
@@ -271,6 +301,8 @@ def _tag_out(row: dict) -> dict:
     for key in ("writable", "record", "alarm_enabled"):
         out[key] = bool(row.get(key))
     out["write_roles"] = str(row.get("write_roles") or "")
+    out["kind"] = str(row.get("kind") or "device")
+    out["expr"] = str(row.get("expr") or "")
     return out
 
 
@@ -314,6 +346,8 @@ def _client_ip(request: Request | None) -> str:
 def _refresh_runtime(device_id: int) -> None:
     try:
         engine.runtime.reload_device(device_id)
+        # 设备改名会让表达式里的「设备名.点位名」失效，计算点位要重新解析
+        engine.runtime.reload_calc()
     except Exception:                       # noqa: BLE001
         pass
 
@@ -484,6 +518,7 @@ def delete_device(device_id: int, user: dict = Depends(require_config)):
     db.execute("DELETE FROM tags WHERE device_id=?", (device_id,))
     db.execute("DELETE FROM devices WHERE id=?", (device_id,))
     engine.runtime.remove_device(device_id)
+    engine.runtime.reload_calc()      # 被删设备的点位若被公式引用，这里会标出来
     return {"ok": True}
 
 
@@ -531,27 +566,54 @@ def restart_device(device_id: int, user: dict = Depends(require_config)):
 
 # ------------------------------------------------------------------ 点位
 @router.get("/tags")
-def list_tags(device_id: int | None = None):
+def list_tags(device_id: int | None = None, kind: str = ""):
+    sql = "SELECT * FROM tags"
+    cond: list[str] = []
+    args: list[Any] = []
     if device_id:
-        rows = db.query("SELECT * FROM tags WHERE device_id=? ORDER BY sort, id", (device_id,))
-    else:
-        rows = db.query("SELECT * FROM tags ORDER BY device_id, sort, id")
-    return {"tags": [_tag_out(r) for r in rows]}
+        cond.append("device_id=?")
+        args.append(device_id)
+    if kind:
+        cond.append("kind=?")
+        args.append(kind)
+    if cond:
+        sql += " WHERE " + " AND ".join(cond)
+    sql += " ORDER BY device_id, sort, id"
+    return {"tags": [_tag_out(r) for r in db.query(sql, args)]}
+
+
+def _calc_payload(payload: dict) -> dict:
+    """计算点位落库前清洗：公式必须能解析，地址/模拟/可写一律清空。"""
+    info = calc.check(payload.get("expr"))
+    if not info["ok"]:
+        raise HTTPException(status_code=400, detail="公式有误：" + info["error"])
+    payload["kind"] = "virtual"
+    payload["address"] = ""
+    payload["sim"] = ""
+    payload["writable"] = False
+    payload["data_type"] = "float64"
+    return payload
 
 
 @router.post("/tags")
 def create_tag(body: TagIn, user: dict = Depends(require_config)):
-    if not body.device_id or not db.one("SELECT id FROM devices WHERE id=?", (body.device_id,)):
-        raise HTTPException(status_code=400, detail="请选择所属设备")
     payload = body.model_dump()
-    device_id = payload.pop("device_id")
-    payload["address"] = _norm_address(device_id, payload["address"])
+    device_id = payload.pop("device_id", None)
+    if payload.get("kind") == "virtual":
+        payload = _calc_payload(payload)
+        device_id = 0
+    else:
+        if not device_id or not db.one("SELECT id FROM devices WHERE id=?", (device_id,)):
+            raise HTTPException(status_code=400, detail="请选择所属设备")
+        payload["kind"] = "device"
+        payload["expr"] = ""
+        payload["address"] = _norm_address(device_id, payload["address"])
     payload["write_roles"] = _clean_roles(payload.get("write_roles"))
     cols = ", ".join(["device_id"] + TAG_COLUMNS)
     marks = ", ".join(["?"] * (len(TAG_COLUMNS) + 1))
     values = [device_id] + [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
     tag_id = db.execute(f"INSERT INTO tags({cols}) VALUES({marks})", values)
-    engine.runtime.bump_tags(device_id)
+    engine.runtime.after_tags_change(device_id or 0)
     return {"id": tag_id}
 
 
@@ -561,13 +623,24 @@ def update_tag(tag_id: int, body: TagIn, user: dict = Depends(require_config)):
     if not row:
         raise HTTPException(status_code=404, detail="点位不存在")
     payload = body.model_dump()
-    payload.pop("device_id", None)
-    payload["address"] = _norm_address(row["device_id"], payload["address"])
+    old_device = int(row["device_id"] or 0)
+    device_id = payload.pop("device_id", None) or old_device
+    if payload.get("kind") == "virtual":
+        payload = _calc_payload(payload)
+        device_id = 0
+    else:
+        if not device_id or not db.one("SELECT id FROM devices WHERE id=?", (device_id,)):
+            raise HTTPException(status_code=400, detail="请选择所属设备")
+        payload["kind"] = "device"
+        payload["expr"] = ""
+        payload["address"] = _norm_address(device_id, payload["address"])
     payload["write_roles"] = _clean_roles(payload.get("write_roles"))
-    sets = ", ".join(f"{c}=?" for c in TAG_COLUMNS)
-    values = [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
+    sets = ", ".join(f"{c}=?" for c in ["device_id"] + TAG_COLUMNS)
+    values = [device_id] + [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
     db.execute(f"UPDATE tags SET {sets} WHERE id=?", values + [tag_id])
-    engine.runtime.bump_tags(row["device_id"])
+    engine.runtime.after_tags_change(old_device)
+    if device_id != old_device:
+        engine.runtime.after_tags_change(device_id)
     return {"ok": True}
 
 
@@ -576,8 +649,160 @@ def delete_tag(tag_id: int, user: dict = Depends(require_config)):
     row = db.one("SELECT device_id FROM tags WHERE id=?", (tag_id,))
     db.execute("DELETE FROM tags WHERE id=?", (tag_id,))
     if row:
-        engine.runtime.bump_tags(row["device_id"])
+        engine.runtime.after_tags_change(int(row["device_id"] or 0))
+    else:
+        engine.runtime.reload_calc()
     return {"ok": True}
+
+
+@router.post("/tags/validate")
+def validate_calc(body: ExprIn, user: dict = Depends(require_config)):
+    """公式校验：语法 + 引用解析，编辑器里边写边看依赖有没有写错。"""
+    info = calc.check(body.expr)
+    out: dict[str, Any] = {"ok": info["ok"], "error": info["error"],
+                           "refs": [], "online": info.get("online") or []}
+    if not info["ok"]:
+        return out
+    rows = db.query(
+        "SELECT t.id, t.name, COALESCE(d.name,'') AS device_name FROM tags t"
+        " LEFT JOIN devices d ON d.id = t.device_id"
+    )
+    by_name: dict[str, list[int]] = {}
+    by_device: dict[tuple[str, str], int] = {}
+    for r in rows:
+        if body.exclude_id and int(r["id"]) == int(body.exclude_id):
+            continue
+        by_name.setdefault(str(r["name"]), []).append(int(r["id"]))
+        if r["device_name"]:
+            by_device.setdefault((str(r["device_name"]), str(r["name"])), int(r["id"]))
+    items = []
+    for ref in info["refs"]:
+        tid = calc.resolve_ref(ref, by_name, by_device)
+        hit = db.one("SELECT name, device_id FROM tags WHERE id=?", (tid,)) if tid else None
+        items.append({
+            "ref": ref,
+            "tag_id": tid,
+            "tag_name": (hit or {}).get("name", ""),
+            "device_id": (hit or {}).get("device_id", 0),
+            "ok": bool(tid),
+        })
+    out["refs"] = items
+    missing = [i["ref"] for i in items if not i["ok"]]
+    if missing:
+        out["ok"] = False
+        out["error"] = "找不到点位：" + "、".join(missing)
+    return out
+
+
+# ------------------------------------------------------------------ 点位批量导入导出
+@router.get("/tags/export.csv")
+def export_tags(device_id: int | None = None, kind: str = "", user: dict = Depends(require_config)):
+    sql = "SELECT * FROM tags"
+    cond: list[str] = []
+    args: list[Any] = []
+    if device_id:
+        cond.append("device_id=?")
+        args.append(device_id)
+    if kind:
+        cond.append("kind=?")
+        args.append(kind)
+    if cond:
+        sql += " WHERE " + " AND ".join(cond)
+    sql += " ORDER BY device_id, sort, id"
+    rows = db.query(sql, args)
+    devices = {int(d["id"]): str(d["name"]) for d in db.query("SELECT id,name FROM devices")}
+    data = tagio.export_csv(rows, devices).encode("utf-8")
+    fname = f"ne-view-tags-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    return Response(content=data, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@router.post("/tags/import")
+def import_tags(body: CsvIn, user: dict = Depends(require_config)):
+    """CSV 批量导入：先 dry_run 看预览，确认后再落库。"""
+    try:
+        result = tagio.apply_csv(
+            body.csv, body.device_id, mode=(body.mode or "append"),
+            normalize_address=_norm_address, dry_run=bool(body.dry_run),
+        )
+    except Exception as exc:            # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"导入失败：{exc}") from None
+    if not body.dry_run:
+        for did in result.get("device_ids") or []:
+            engine.runtime.after_tags_change(int(did))
+        engine.runtime.reload_calc()
+    return result
+
+
+# ------------------------------------------------------------------ 点位 / 设备模板
+def _template_payload(tid: str) -> dict | None:
+    if str(tid).isdigit():
+        row = db.one("SELECT * FROM tag_templates WHERE id=?", (int(tid),))
+        if not row:
+            return None
+        try:
+            payload = json.loads(row.get("payload") or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        return {"name": row["name"], "kind": row.get("kind") or "tags", "payload": payload}
+    for item in tagio.BUILTIN_TEMPLATES:
+        if item["id"] == str(tid):
+            return {"name": item["name"], "kind": "tags", "payload": item["payload"]}
+    return None
+
+
+@router.get("/tag-templates")
+def list_tag_templates(user: dict = Depends(require_config)):
+    return {"templates": tagio.list_templates()}
+
+
+@router.post("/tag-templates")
+def create_tag_template(body: TagTemplateIn, user: dict = Depends(require_config)):
+    try:
+        tid = tagio.save_template(body.name, body.kind, body.device_id, body.note, body.tag_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"id": tid}
+
+
+@router.delete("/tag-templates/{tid}")
+def remove_tag_template(tid: str, user: dict = Depends(require_config)):
+    if not str(tid).isdigit():
+        raise HTTPException(status_code=400, detail="内置模板不能删除")
+    tagio.delete_template(int(tid))
+    return {"ok": True}
+
+
+@router.post("/tag-templates/{tid}/apply")
+def apply_tag_template(tid: str, body: TagTemplateApplyIn, user: dict = Depends(require_config)):
+    item = _template_payload(tid)
+    if not item:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    payload = item["payload"] or {}
+    device_id = body.device_id
+    created_device = None
+    if body.new_device_name.strip():
+        driver = payload.get("driver") or ""
+        if driver not in {d["key"] for d in driver_meta()}:
+            raise HTTPException(status_code=400, detail="这个模板没有可用的驱动配置，请选一台已有设备导入")
+        device_id = db.execute(
+            "INSERT INTO devices(name, driver, config, poll_interval, enabled, created_at) VALUES(?,?,?,?,1,?)",
+            (body.new_device_name.strip(), driver,
+             json.dumps(payload.get("config") or {}, ensure_ascii=False),
+             float(payload.get("poll_interval") or 1.0), int(time.time())),
+        )
+        created_device = device_id
+        _refresh_runtime(device_id)
+    if not device_id:
+        raise HTTPException(status_code=400, detail="请选择要导入到哪台设备，或填写新设备名称")
+    try:
+        res = tagio.apply_template(payload, int(device_id), body.name_prefix, body.address_from, body.address_to)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    engine.runtime.after_tags_change(int(device_id))
+    db.oplog(kind="config", username=user.get("u") or "", device_name=body.new_device_name or "",
+             message=f"套用模板「{item['name']}」，新建 {res['created']} 个点位", ip="")
+    return {"ok": True, "device_id": device_id, "created_device": created_device, **res}
 
 
 @router.post("/tags/batch")
@@ -609,7 +834,7 @@ def batch_tags(body: BatchTagsIn, user: dict = Depends(require_config)):
             (body.device_id, name, address, data_type, unit, decimals, sort),
         )
         created += 1
-    engine.runtime.bump_tags(body.device_id)
+    engine.runtime.after_tags_change(body.device_id)
     return {"created": created, "errors": errors}
 
 
@@ -1053,6 +1278,85 @@ def realtime():
     return engine.runtime.snapshot()
 
 
+@router.get("/history/compare")
+def history_compare(tag_ids: str, hours: float = 1, points: int = 600):
+    """多点位趋势对比：一条曲线一个点位，返回同一时间窗内的数据。"""
+    ids = []
+    for part in str(tag_ids or "").replace(" ", "").split(","):
+        if part.isdigit() and int(part) not in ids:
+            ids.append(int(part))
+    ids = ids[:6]
+    end = int(time.time())
+    start = end - max(1, int(hours * 3600))
+    points = max(60, min(int(points or 600), 2000))
+    series = []
+    for tid in ids:
+        row = db.one("SELECT t.name, t.unit, d.name AS device_name FROM tags t "
+                     "LEFT JOIN devices d ON d.id=t.device_id WHERE t.id=?", (tid,))
+        if not row:
+            continue
+        rows = db.query(
+            "SELECT ts, value FROM history WHERE tag_id=? AND ts>=? AND ts<=? ORDER BY ts",
+            (tid, start, end),
+        )
+        if len(rows) > points:
+            step = len(rows) / points
+            rows = [rows[int(i * step)] for i in range(points)]
+        vals = [r["value"] for r in rows if r["value"] is not None]
+        series.append({
+            "tag_id": tid,
+            "name": row["name"],
+            "device_name": row.get("device_name") or "",
+            "unit": row.get("unit") or "",
+            "points": [[r["ts"] * 1000, r["value"]] for r in rows],
+            "stats": {
+                "min": min(vals) if vals else None,
+                "max": max(vals) if vals else None,
+                "avg": round(sum(vals) / len(vals), 3) if vals else None,
+                "count": len(rows),
+            },
+        })
+    return {"series": series, "from": start * 1000, "to": end * 1000, "hours": hours}
+
+
+@router.get("/history/export.csv")
+def export_history_csv(tag_ids: str, hours: float = 1):
+    """趋势数据导出为宽表 CSV：时间 + 每个点位一列（Excel 直接画图）。"""
+    ids = []
+    for part in str(tag_ids or "").replace(" ", "").split(","):
+        if part.isdigit() and int(part) not in ids:
+            ids.append(int(part))
+    ids = ids[:6]
+    end = int(time.time())
+    start = end - max(1, int(hours * 3600))
+    heads, series = [], []
+    for tid in ids:
+        row = db.one("SELECT name, unit FROM tags WHERE id=?", (tid,))
+        if not row:
+            continue
+        unit = (row.get("unit") or "").strip()
+        heads.append(f"{row['name']}({unit})" if unit else row["name"])
+        rows = db.query(
+            "SELECT ts, value FROM history WHERE tag_id=? AND ts>=? AND ts<=? ORDER BY ts",
+            (tid, start, end),
+        )
+        series.append({r["ts"]: r["value"] for r in rows})
+    stamps = sorted(set().union(*[set(s.keys()) for s in series])) if series else []
+    if len(stamps) > 50000:                 # 防爆表：超量均匀抽样
+        step = len(stamps) / 50000
+        stamps = [stamps[int(i * step)] for i in range(50000)]
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["时间"] + heads)
+    for ts in stamps:
+        writer.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))]
+                        + ["" if s.get(ts) is None else s.get(ts) for s in series])
+    data = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    fname = f"history-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    return Response(content=data, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
 @router.get("/history")
 def history(tag_id: int, hours: float = 1, points: int = 600):
     end = int(time.time())
@@ -1211,7 +1515,7 @@ def export_oplogs(kind: str = "", username: str = "", q: str = "", start: int = 
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["时间", "类型", "用户", "点位", "设备", "写入值", "结果", "说明", "来源IP"])
-    kind_cn = {"write": "写值", "login": "登录"}
+    kind_cn = {"write": "写值", "login": "登录", "config": "配置", "alarm": "报警", "user": "账号"}
     for r in rows:
         writer.writerow([
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"] or 0)),
@@ -1223,6 +1527,49 @@ def export_oplogs(kind: str = "", username: str = "", q: str = "", start: int = 
     fname = f"oplogs-{time.strftime('%Y%m%d-%H%M%S')}.csv"
     return Response(content=data, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+# ------------------------------------------------------------------ 报警推送
+class NotifyIn(BaseModel):
+    config: dict[str, Any] = {}
+
+
+class NotifyTestIn(BaseModel):
+    channel: str = "wecom"
+
+
+@router.get("/notify/config")
+def get_notify_config(user: dict = Depends(require_config)):
+    return {"config": notify.mask_config(notify.load_config())}
+
+
+@router.put("/notify/config")
+def put_notify_config(body: NotifyIn, user: dict = Depends(require_config)):
+    cur = notify.load_config()
+    merged = notify.apply_secret(cur, body.config)
+    cfg = notify.save_config(merged)
+    db.oplog(kind="config", username=user.get("u", ""), ok=True,
+             message="修改报警推送配置")
+    return {"config": notify.mask_config(cfg)}
+
+
+@router.post("/notify/test")
+def test_notify(body: NotifyTestIn, user: dict = Depends(require_config)):
+    channel = body.channel if body.channel in ("wecom", "dingtalk", "mail") else ""
+    if not channel:
+        raise HTTPException(status_code=400, detail="渠道只能是 wecom / dingtalk / mail")
+    ok, msg = notify.test_channel(channel)
+    notify.log(channel, ok, "测试消息", msg)
+    return {"ok": ok, "message": msg, "channel_cn": notify.CHANNEL_CN.get(channel, channel)}
+
+
+@router.get("/notify/log")
+def notify_log(limit: int = 30, user: dict = Depends(current_user)):
+    rows = db.query("SELECT * FROM notify_log ORDER BY id DESC LIMIT ?",
+                    (max(1, min(int(limit or 30), 200)),))
+    for r in rows:
+        r["channel_cn"] = notify.CHANNEL_CN.get(r.get("channel") or "", r.get("channel") or "")
+    return {"rows": rows}
 
 
 # ------------------------------------------------------------------ 诊断
@@ -1544,7 +1891,7 @@ def backup(user: dict = Depends(require_config)):
         "devices": [_device_out(r) for r in db.query("SELECT * FROM devices ORDER BY id")],
         "tags": [_tag_out(r) for r in db.query("SELECT * FROM tags ORDER BY device_id, sort, id")],
         "widgets": [_widget_out(r) for r in db.query("SELECT * FROM widgets ORDER BY id")],
-        "screen": get_screen(1),
+        "screen": _screen_payload(1),
         "settings": {r["key"]: r["value"] for r in db.query("SELECT * FROM settings")},
     }
 

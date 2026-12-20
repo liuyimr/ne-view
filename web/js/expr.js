@@ -1,10 +1,11 @@
 /* NE 表达式：只做安全求值，不用 eval / new Function。
-   支持：数字/字符串/true/false、tag("点位")、online("设备")、
+   支持：数字/字符串/true/false、tag("点位")、online("设备")、param("名称", 默认值)、
          + - * / %、比较、&& || !、三元 ?:、abs/min/max/round/int/float/len。
    例：tag("水箱.液位") < 20 ? "#f43f5e" : "#22d3ee"
+   例：param("line", "1#") + "线 · 实时看板"
 */
 (function (global) {
-  const FUNCS = ['tag', 'read', 'online', 'now', 'timestamp', 'abs', 'min', 'max', 'round', 'int', 'float', 'len'];
+  const FUNCS = ['tag', 'read', 'online', 'param', 'now', 'timestamp', 'abs', 'min', 'max', 'round', 'int', 'float', 'len'];
   const KEYWORDS = { true: true, false: false, null: null };
 
   function tokenize(src) {
@@ -184,6 +185,15 @@
         switch (node.name) {
           case 'tag': case 'read': return env.tag ? env.tag(args[0]) : undefined;
           case 'online': return env.online ? env.online(args[0]) : false;
+          case 'param': {
+            const key = args[0] == null ? '' : String(args[0]);
+            const dft = args.length > 1 ? args[1] : '';
+            if (env.param) {
+              const v = env.param(key);
+              return v === undefined || v === null || v === '' ? dft : v;
+            }
+            return dft;
+          }
           case 'now': {
             // 与后端脚本一致：now() 返回 "YYYY-MM-DD HH:MM:SS"，要毫秒时间戳用 timestamp()
             const d = new Date();

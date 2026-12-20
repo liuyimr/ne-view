@@ -451,6 +451,10 @@
                 <select v-model.number="a.screen">
                   <option v-for="s in screens" :key="s.id" :value="s.id">{{ s.name }}</option>
                 </select>
+                <label>带参数（可选，一行一个 key=值）</label>
+                <textarea v-model="a.params" class="mono" rows="3"
+                  placeholder="dev=1# 装配线&#10;line=tag(&quot;1# 装配线 · S7-1500.良品率&quot;)&#10;# 目标屏用 param(&quot;dev&quot;) 取值"></textarea>
+                <div class="ev-tip">值可以写死，也可以写 <code>tag("设备.点位")</code> 取实时值；跳转后地址栏会带上，刷新不丢。</div>
               </template>
               <template v-else-if="a.act === 'write' || a.act === 'pulse' || a.act === 'hold' || a.act === 'release'">
                 <label>点位</label>

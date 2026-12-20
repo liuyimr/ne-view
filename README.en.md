@@ -20,7 +20,10 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 - **Screen wizard**: scene → devices → binding preview → whole screen in three steps; an AI-written screen spec can also be validated and imported (no API key, no network).
 - **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back). Any widget can carry a click / press / release action chain — write, pulse, hold, navigate, show/hide, dialog, run script — all picked from the UI.
 - **See problems early**: threshold rules colour or blink a widget, plus alarm delay and deadband (no chatter), alarm sound and spoken alarms, acknowledge and time-limited shelving, and a phone-friendly portrait view for on-call duty.
-- **Screens that react**: each widget takes optional expressions for visibility, colour and text — `tag("MotorTemp") > 75 ? "#f43f5e" : "#22d3ee"` — no scripting needed.
+- **Push alarms out**: WeCom / DingTalk / e-mail channels, merge multiple alarms inside a 60-second window, escalate unacknowledged alarms after 15 minutes, with a quiet-hours window.
+- **Derived tags**: a tag can be a calculated point — write one formula (yield × load, pressure margin, unit conversion) and it is ordered by dependency, recorded in history and can carry alarms.
+- **Tags without typing**: export tags to CSV, import back with a create/update/skip preview, and apply point templates (Modbus meter, S7-200 SMART line, temperature/humidity transmitter) or create a whole device from one.
+- **Screens that react**: each widget takes optional expressions for visibility, colour and text — `tag("MotorTemp") > 75 ? "#f43f5e" : "#22d3ee"` — no scripting needed; screens also accept URL parameters (`?p.dev=Line3`) so one layout serves many machines.
 - **Small scripts when you need them**: NE Script (a restricted Python subset) runs on a timer, on tag change, on a new alarm or at start-up, in its own subprocess with a hard 6-second timeout and full write audit.
 - **No address memorising**: when adding a tag, click the `?` next to the address field to see the address formats for that driver (`40001` / `DB1.DBD0` / `D100` / `ns=2;s=...`), pick one and it is filled in — with the usual field pitfalls listed.
 
@@ -79,11 +82,19 @@ python backend/run.py 8000
 - **Threshold rules**: `>=` `>` `<=` `<` `==` per widget, recolour or blink on hit, one-click presets (high / warning / low).
 - **Multi-screen**: create / duplicate / rename / delete, bottom pager bar, `←` `→` / `PageUp` `PageDown` paging, `Home` `End`, per-screen carousel interval.
 - **Templates**: pump station, air compressor, power & energy — 12 widgets each, tags matched by unit + keyword, unmatched slots left empty.
+- **Tag templates & CSV**: export all tags to CSV (BOM so Excel opens it cleanly), import with a create / update / skip preview before anything is written; three built-in point templates (Modbus meter, S7-200 SMART line, temperature/humidity transmitter) can be applied to an existing device or used to create a new one.
+- **Calculated tags**: pick "calculated point" as the tag type and give it a formula — `round(tag("Line1.S7-1500.Yield") * tag("Line1.S7-1500.Load") / 100, 1)`; dependencies are ordered automatically, values go to history and can raise alarms. Same syntax as widget expressions.
+
+![Tag templates](docs/images/后台-点位模板.jpg)
 - **Alarms**: four thresholds (HH / H / L / LL) plus **delay / deadband / priority**, live alarm bar, searchable history, optional alarm sound and **spoken alarms** (browser TTS); every alarm can be **acknowledged** (records who) or **shelved** for a limited time with a mandatory reason.
+- **Alarm push**: WeCom bot / DingTalk bot (with sign secret) / e-mail (SMTP, SSL, multiple recipients); set the minimum level, merge window, unacknowledged escalation, push-on-clear and quiet hours; the last 2000 sends are listed in the console.
+- **Screen parameters**: `/screen=A&p.dev=Line3` with `param("dev")` in expressions, and a navigate action that can carry live values (`dev=tag("Air compressor 2.Pressure")`) — one layout serves many machines.
 - **Mobile**: the same URL switches to a portrait list view on phones (`?mobile=1` to force), with write, alarm view and acknowledge.
 - **Roles**: admin / engineer / operator, enforced in both menu and API; configuration needs engineer+, user management is admin-only; each screen can also limit its **visible roles**.
 - **Diagnostics**: per-device reads, errors, success rate, average/max latency, last error and database size, with a one-click driver restart.
-- **History**: sampled into SQLite, trend playback in admin, auto-purge by age (180 days default), single-file database.
+- **History**: sampled into SQLite, trend playback in admin (up to 6 curves compared side by side, CSV export), auto-purge by age (180 days default), single-file database.
+
+![Trend comparison](docs/images/后台-趋势对比.jpg)
 - **Write + audit**: login on the dashboard, write is read back immediately, both success and failure are logged, CSV export.
 - **Ops**: JSON config export/import, driver self-test (`backend/selftest.py`), autostart scripts, whole-folder migration.
 
@@ -212,6 +223,20 @@ Select a widget in the editor, open **Events** at the bottom of the property pan
 
 > APIs: `POST /api/alarms/{id}/ack`, `POST /api/alarms/{id}/shelve` (`{minutes, reason}`), `POST /api/alarms/{id}/unshelve`, `GET /api/alarms?active=1`. The **Voice** button in the dashboard header toggles spoken alarms (browser TTS, no cloud service required).
 
+### Alarm push (WeCom / DingTalk / e-mail)
+
+Admin → Settings → *Alarm push*: an overall switch and minimum level, a merge window (default 60 s, so a burst of alarms becomes one message), unacknowledged escalation (default 15 min, pushed once with an "unacknowledged" mark), push-on-clear, and quiet hours. Each channel (WeCom bot, DingTalk bot with optional sign secret, SMTP mail with SSL and multiple recipients) has its own switch and a **Test** button.
+
+Secrets are stored on the server and echoed back as `******`; sending happens on a background worker so polling is never blocked, and every send (success or failure) lands in the send log (last 2000 rows).
+
+![Alarm push settings](docs/images/后台-报警推送.jpg)
+
+![Push send log](docs/images/后台-推送记录.jpg)
+
+### Screen parameters
+
+`/?screen=A&p.dev=Line3&p.line=2` — read them in expressions with `param("dev")`, e.g. a title `param("dev") + " board"`. A navigate action can carry parameters too (`dev=Line1`, or `dev=tag("Air compressor 2.Discharge pressure")` to pass a live value). Paging and auto-rotation clear the parameters so the context of one machine never leaks into the next screen; the login token and business parameters are independent.
+
 ### Per-screen visibility
 
 Each screen can be limited to: everyone / signed-in users / engineers and admins / admins only. Screens you may not see are dropped from the pager, a direct `?screen=` link falls back to the first visible screen, and the API returns `403`. Admins and engineers always see every screen, so you can't lock yourself out.
@@ -236,7 +261,24 @@ Expressions are evaluated by a small hand-written parser (`web/js/expr.js`) — 
 
 ![Editor expressions](docs/images/编辑器-表达式.jpg)
 
-### 6.2 Scripts (Admin → Scripts)
+### 6.2 Calculated tags (store a formula as a tag)
+
+Set the tag type to "calculated point" and write one formula. It behaves like any other tag — bindable, recorded in history, able to raise alarms — but has no device address: the server computes the value.
+
+```text
+round(tag("Line1 · S7-1500.Yield") * tag("Line1 · S7-1500.Load") / 100, 1)   yield × load → overall efficiency
+round(0.85 - tag("Air compressor 2 · FX5U.Discharge pressure"), 3)          pressure margin
+tag("Line1 · S7-1500.Spindle speed") > 0 && online("Line1 · S7-1500") ? "Run" : "Stop"
+```
+
+- Same syntax as widget expressions, plus `param("key")` for screen parameters and `read/online` for live state; text results are fine too.
+- The engine recomputes every 0.5 s in dependency order, so A → B → C chains resolve automatically and a **circular reference is reported as an error**.
+- The editor's **Validate** button shows where a syntax error is, which tags the formula references and whether they are online; the **Formula** help popup has five one-click examples.
+- Formulas are capped at 500 characters and evaluated by a whitelist interpreter — never `eval`.
+
+![Calculated tags](docs/images/后台-计算点位.jpg)
+
+### 6.3 Scripts (Admin → Scripts)
 
 ![Script list](docs/images/后台-脚本.jpg)
 
@@ -265,7 +307,8 @@ if t > 75:
 ne-view\
 ├─ start.bat / install.bat        launcher / environment check
 ├─ runtime\                       portable Python 3.13 (release package only, not in git)
-├─ backend\                       run.py, selftest.py, app\ (main/api/engine/events/scripts/wizard/templates/db/security/drivers)
+├─ backend\                       run.py, selftest.py, app\ (main/api/engine/events/scripts/wizard/templates/db/security/drivers
+│                                 + calc / tagio / notify)
 ├─ web\                           static front end (index / editor / admin), vendor\, img\
 ├─ data\                          runtime data (auto-created, not in git)
 │  ├─ ned.db                      config + history + alarms + audit

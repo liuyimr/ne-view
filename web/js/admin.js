@@ -53,6 +53,7 @@
   };
 
   const pad = (n) => String(n).padStart(2, '0');
+  const HIST_COLORS = ['#22d3ee', '#a78bfa', '#fbbf24', '#34d399'];
 
   createApp({
     data() {
@@ -89,7 +90,28 @@
         deviceForm: { name: '', driver: 'modbus_tcp', config: {}, poll_interval: 1, enabled: true },
         tagModal: false, editTagId: null,
         tagForm: {}, addrHelpOpen: false, addrHelpDriver: '',
-        importOpen: false, importText: '',
+        exprHelpOpen: false, calcCheck: { busy: false, ok: null, error: '', refs: [] },
+        exprHelp: [
+          { code: 'tag("设备名.点位名")', note: '读一个点位的当前值' },
+          { code: 'round(tag("A") * 100 / tag("B"), 1)', note: '两个点位算比值，保留 1 位小数' },
+          { code: 'tag("电机温度") > 80 ? 1 : 0', note: '超过 80 输出 1，否则 0' },
+          { code: 'online("1# 装配线") ? tag("实时产量") : 0', note: '设备离线时按 0 计' },
+          { code: 'max(tag("A"), tag("B")) - min(tag("A"), tag("B"))', note: '两个点位的差值' }
+        ],
+        importOpen: false, importText: '', importMode: 'append', importPreview: null, importBusy: false,
+        tplOpen: false, tplTab: 'apply', tplList: [], tplPick: null, tplApplyBusy: false,
+        tplForm: { device_id: null, new_device_name: '', name_prefix: '', address_from: '', address_to: '' },
+        tplSave: { name: '', note: '' },
+        /* 报警推送 */
+        notify: {
+          enabled: false, min_level: 1, merge_sec: 60, escalate_on: true, escalate_min: 15,
+          on_clear: false, quiet_on: false, quiet_start: '22:00', quiet_end: '07:00',
+          wecom: { on: false, webhook: '' },
+          dingtalk: { on: false, webhook: '', secret: '' },
+          mail: { on: false, host: '', port: 465, ssl: true, user: '', password: '', to: '', subject: '' }
+        },
+        notifyLog: [], notifyBusy: false, notifyMsg: '',
+        notifyTest: { wecom: false, dingtalk: false, mail: false },
         widgetModal: false, editWidgetId: null,
         widgetForm: { title: '', subtitle: '', type: 'kpi', tags: [], options: {}, x1: 1, y1: 1, w: 3, h: 1 },
         pwd: { old_password: '', new_password: '', confirm: '' },
@@ -103,6 +125,7 @@
         scriptLogs: [],
         scriptForm: { name: '', description: '', trigger: 'timer', interval_sec: 60, tag_id: null, edge: 'any', code: '', enabled: true },
         histTag: null, histHours: 1, histStats: {}, histChart: null,
+        histCompare: [], histSeries: [],
         toasts: [], testingAll: false,
         typeOptions: TYPE_OPTIONS, widgetTypes: WIDGET_TYPES
       };
@@ -147,6 +170,9 @@
       },
       deviceTags() {
         return this.tags.filter((t) => t.device_id === this.tagDeviceId);
+      },
+      calcTags() {
+        return this.tags.filter((t) => t.kind === 'virtual');
       },
       /* 点位写值角色：后端存逗号分隔字符串，前端用多选框数组 */
       tagRoleList: {
@@ -298,7 +324,7 @@
           this.histChart = null;
         }
         this.view = view;
-        if (view === 'tags' && !this.tagDeviceId && this.devices.length) {
+        if (view === 'tags' && (this.tagDeviceId === null || this.tagDeviceId === undefined) && this.devices.length) {
           this.tagDeviceId = this.devices[0].id;
         }
         if (view === 'history') {
@@ -308,6 +334,7 @@
         if (view === 'scripts') this.loadScripts();
         if (view === 'oplogs') this.loadLogs(1);
         if (view === 'diagnostics') this.loadDiag();
+        if (view === 'settings') this.loadNotify();
         if (view === 'users') this.loadUsers();
         if (view === 'layout') { this.loadScreens().catch(() => {}); this.loadTemplates().catch(() => {}); }
       },
@@ -322,7 +349,9 @@
           }
           if (!this.screen.title) this.screen.title = this.settings.site_title || '';
           if (!this.screen.subtitle) this.screen.subtitle = this.settings.site_subtitle || '';
-          if (!this.tagDeviceId && this.devices.length) this.tagDeviceId = this.devices[0].id;
+          if ((this.tagDeviceId === null || this.tagDeviceId === undefined) && this.devices.length) {
+            this.tagDeviceId = this.devices[0].id;
+          }
           if (!this.histTag && this.tags.length) this.histTag = this.tags[0].id;
           await this.loadAlarms();
         } catch (e) {
@@ -707,19 +736,41 @@
       },
 
       /* ---------------- 点位 ---------------- */
-      emptyTag() {
+      emptyTag(kind) {
+        const k = kind === 'virtual' ? 'virtual' : 'device';
         return {
-          device_id: this.tagDeviceId, name: '', address: '', data_type: 'auto', word_order: 'auto',
+          device_id: k === 'virtual' ? 0 : this.tagDeviceId, kind: k,
+          name: '', address: '', expr: '', data_type: k === 'virtual' ? 'float64' : 'auto', word_order: 'auto',
           scale: 1, offset: 0, decimals: 2, unit: '', length: 0, writable: false, write_roles: '', record: true,
           sim: '', alarm_enabled: true, alarm_hihi: null, alarm_high: null, alarm_low: null, alarm_lolo: null,
           alarm_delay: 0, alarm_deadband: 0, sort: 0
         };
       },
-      openTag(t) {
+      openTag(t, kind) {
         this.editTagId = t ? t.id : null;
-        this.tagForm = t ? Object.assign(this.emptyTag(), t, { device_id: t.device_id }) : this.emptyTag();
+        const base = this.emptyTag(t ? (t.kind || 'device') : (kind || 'device'));
+        this.tagForm = t ? Object.assign(base, t, { device_id: t.device_id }) : base;
+        this.calcCheck = { busy: false, ok: null, error: '', refs: [] };
         this.addrHelpOpen = false;
         this.tagModal = true;
+      },
+      useExpr(code) {
+        this.tagForm.expr = code;
+        this.calcCheck = { busy: false, ok: null, error: '', refs: [] };
+      },
+      async checkCalc() {
+        const expr = String(this.tagForm.expr || '').trim();
+        if (!expr) {
+          this.calcCheck = { busy: false, ok: false, error: '公式还是空的', refs: [] };
+          return;
+        }
+        this.calcCheck = { busy: true, ok: null, error: '', refs: [] };
+        try {
+          const res = await api.post('/tags/validate', { expr, exclude_id: this.editTagId || null });
+          this.calcCheck = { busy: false, ok: !!res.ok, error: res.error || '', refs: res.refs || [] };
+        } catch (e) {
+          this.calcCheck = { busy: false, ok: false, error: e.message, refs: [] };
+        }
       },
       openAddrHelp(driverKey) {
         this.addrHelpDriver = typeof driverKey === 'string' ? driverKey : '';
@@ -731,11 +782,16 @@
       },
       async saveTag() {
         const f = this.tagForm;
-        if (!f.name.trim() || !f.address.trim()) return this.toast('名称和地址必填', 'err');
+        const isCalc = f.kind === 'virtual';
+        if (!String(f.name || '').trim()) return this.toast('点位名称必填', 'err');
+        if (!isCalc && !String(f.address || '').trim()) return this.toast('地址必填', 'err');
+        if (isCalc && !String(f.expr || '').trim()) return this.toast('公式必填', 'err');
+        if (isCalc && this.calcCheck.ok === false) return this.toast('公式还有问题：' + this.calcCheck.error, 'err');
         const numOrNull = (v) => (v === '' || v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
         try {
           const body = Object.assign({}, f, {
-            device_id: this.tagDeviceId,
+            device_id: isCalc ? 0 : (f.device_id || this.tagDeviceId),
+            kind: isCalc ? 'virtual' : 'device',
             scale: numOrNull(f.scale) ?? 1,
             offset: numOrNull(f.offset) ?? 0,
             decimals: numOrNull(f.decimals) ?? 2,
@@ -751,7 +807,7 @@
           else await api.post('/tags', body);
           this.tagModal = false;
           await this.loadTags();
-          this.toast('点位已保存', 'ok');
+          this.toast(isCalc ? '计算点位已保存，大屏上马上能看到' : '点位已保存', 'ok');
         } catch (e) { this.toast(e.message, 'err'); }
       },
       async removeTag(t) {
@@ -762,16 +818,145 @@
           await this.loadAll();
         } catch (e) { this.toast(e.message, 'err'); }
       },
-      async doImport() {
-        if (!this.importText.trim()) return this.toast('请粘贴点位内容', 'err');
+      openImport() {
+        this.importPreview = null;
+        this.importBusy = false;
+        this.importOpen = true;
+      },
+      readCsvFile(e) {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          this.importText = String(reader.result || '').replace(/^\ufeff/, '');
+          this.importPreview = null;
+        };
+        reader.onerror = () => this.toast('文件读不出来，换个编码再试（UTF-8）', 'err');
+        reader.readAsText(f, 'utf-8');
+        e.target.value = '';
+      },
+      importBody(dryRun) {
+        return {
+          csv: this.importText,
+          device_id: this.tagDeviceId || null,
+          mode: this.importMode,
+          dry_run: !!dryRun
+        };
+      },
+      async previewImport() {
+        if (!String(this.importText || '').trim()) return this.toast('请粘贴或选择 CSV 内容', 'err');
+        this.importBusy = true;
         try {
-          const res = await api.post('/tags/batch', { device_id: this.tagDeviceId, text: this.importText });
-          this.importOpen = false;
-          this.importText = '';
+          this.importPreview = await api.post('/tags/import', this.importBody(true));
+          if (!this.importPreview.created && !this.importPreview.updated) {
+            this.toast('没有可导入的行，看下面的提示', 'err');
+          }
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.importBusy = false; }
+      },
+      async doImport() {
+        if (!String(this.importText || '').trim()) return this.toast('请粘贴或选择 CSV 内容', 'err');
+        this.importBusy = true;
+        try {
+          const res = await api.post('/tags/import', this.importBody(false));
+          this.importPreview = res;
           await this.loadTags();
           await this.loadAll();
-          this.toast(`成功导入 ${res.created} 个点位` + (res.errors.length ? `，${res.errors.length} 行有问题` : ''), res.created ? 'ok' : 'err');
-          if (res.errors.length) console.warn(res.errors);
+          const bad = (res.errors || []).length;
+          this.toast(`新增 ${res.created} · 更新 ${res.updated} · 跳过 ${res.skipped}` + (bad ? ` · ${bad} 行有问题` : ''),
+            (res.created || res.updated) ? 'ok' : 'err');
+          if (!bad) {
+            this.importOpen = false;
+            this.importText = '';
+            this.importPreview = null;
+          }
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.importBusy = false; }
+      },
+      async exportTags() {
+        const qs = this.tagDeviceId ? `?device_id=${this.tagDeviceId}` : '';
+        try {
+          const res = await fetch('/api/tags/export.csv' + qs, { headers: { Authorization: 'Bearer ' + api.token } });
+          if (!res.ok) throw new Error('导出失败（' + res.status + '）');
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          const d = new Date();
+          a.href = url;
+          a.download = `ne-view-tags-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          this.toast('CSV 已导出，Excel 双击就能改', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async openTemplates() {
+        this.tplOpen = true;
+        this.tplTab = 'apply';
+        this.tplPick = null;
+        this.tplForm = { device_id: this.tagDeviceId || null, new_device_name: '', name_prefix: '', address_from: '', address_to: '' };
+        this.tplSave = { name: '', note: '' };
+        try {
+          const res = await api.get('/tag-templates');
+          this.tplList = res.templates || [];
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      pickTpl(t) {
+        this.tplPick = t;
+        this.tplForm.device_id = this.tagDeviceId || null;
+        this.tplForm.new_device_name = '';
+        this.tplForm.name_prefix = '';
+        this.tplForm.address_from = '';
+        this.tplForm.address_to = '';
+      },
+      async applyTpl() {
+        const t = this.tplPick;
+        if (!t) return;
+        if (!this.tplForm.device_id && !String(this.tplForm.new_device_name || '').trim()) {
+          return this.toast('选一台设备，或者填个新设备名称', 'err');
+        }
+        this.tplApplyBusy = true;
+        try {
+          const res = await api.post('/tag-templates/' + t.id + '/apply', {
+            device_id: this.tplForm.device_id || null,
+            new_device_name: this.tplForm.new_device_name || '',
+            name_prefix: this.tplForm.name_prefix || '',
+            address_from: this.tplForm.address_from || '',
+            address_to: this.tplForm.address_to || ''
+          });
+          await this.loadDevices();
+          await this.loadTags();
+          if (res.created_device) this.tagDeviceId = res.created_device;
+          await this.loadAll();
+          this.toast(`已导入 ${res.created} 个点位` + (res.skipped ? `，跳过 ${res.skipped} 个同名` : ''),
+            res.created ? 'ok' : 'err');
+          if (res.created) this.tplOpen = false;
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.tplApplyBusy = false; }
+      },
+      async saveTpl() {
+        if (!String(this.tplSave.name || '').trim()) return this.toast('给模板起个名字', 'err');
+        try {
+          await api.post('/tag-templates', {
+            name: this.tplSave.name.trim(), kind: 'tags',
+            device_id: this.tagDeviceId, note: this.tplSave.note || ''
+          });
+          this.toast('模板已保存', 'ok');
+          this.tplSave = { name: '', note: '' };
+          this.tplTab = 'apply';
+          const res = await api.get('/tag-templates');
+          this.tplList = res.templates || [];
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async removeTpl(t) {
+        if (!confirm(`删除模板「${t.name}」？`)) return;
+        try {
+          await api.del('/tag-templates/' + t.id);
+          this.tplPick = null;
+          const res = await api.get('/tag-templates');
+          this.tplList = res.templates || [];
+          this.toast('模板已删除', 'ok');
         } catch (e) { this.toast(e.message, 'err'); }
       },
 
@@ -905,14 +1090,61 @@
       },
 
       /* ---------------- 历史 ---------------- */
+      tagLabel(id) {
+        const t = this.tags.find((x) => x.id === id);
+        return t ? `${this.deviceName(t.device_id)} · ${t.name}` : '#' + id;
+      },
+      compareIds() {
+        return [this.histTag, ...this.histCompare.filter((id) => id !== this.histTag)].filter(Boolean);
+      },
+      addCompare(id) {
+        const n = parseInt(id, 10);
+        if (!n || n === this.histTag || this.histCompare.includes(n)) return;
+        if (this.histCompare.length >= 3) return;
+        this.histCompare.push(n);
+        this.loadHistory();
+      },
+      removeCompare(i) {
+        this.histCompare.splice(i, 1);
+        this.loadHistory();
+      },
+      async exportHistory() {
+        const ids = this.compareIds();
+        if (!ids.length) return this.toast('先选一个点位', 'err');
+        try {
+          const res = await fetch(`/api/history/export.csv?tag_ids=${ids.join(',')}&hours=${this.histHours}`,
+            { headers: { Authorization: 'Bearer ' + api.token } });
+          if (!res.ok) throw new Error('导出失败（' + res.status + '）');
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `ne-view-history-${this.histHours}h.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          this.toast('已导出 ' + ids.length + ' 个点位的趋势数据', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
       async loadHistory() {
         if (!this.histTag) return;
         /* 快速点菜单时可能连着触发两次，只让最后一次真正画图，避免 ECharts 在 reset 中途被重入 */
         const seq = this._histSeq = (this._histSeq || 0) + 1;
         await this.$nextTick();
-        const res = await api.get(`/history?tag_id=${this.histTag}&hours=${this.histHours}&points=800`);
+        const ids = this.compareIds();
+        const res = await api.get(`/history/compare?tag_ids=${ids.join(',')}&hours=${this.histHours}&points=800`);
         if (seq !== this._histSeq) return;
-        this.histStats = res.stats;
+        const list = res.series || [];
+        this.histSeries = list.map((s, i) => ({
+          tag_id: s.tag_id,
+          name: s.device_name ? `${s.device_name} · ${s.name}` : s.name,
+          unit: s.unit || '',
+          color: HIST_COLORS[i % HIST_COLORS.length],
+          stats: s.stats || {}
+        }));
+        const first = list.find((s) => s.tag_id === this.histTag) || list[0];
+        this.histStats = (first && first.stats) || {};
         const el = document.getElementById('histChart');
         if (!el) return;
         try {
@@ -920,10 +1152,14 @@
         } catch (e) {
           return;
         }
-        const unit = (this.tags.find((t) => t.id === this.histTag) || {}).unit || '';
+        const multi = list.length > 1;
         this.histChart.setOption({
           backgroundColor: 'transparent',
-          grid: { left: 60, right: 26, top: 26, bottom: 66 },
+          grid: { left: 60, right: 26, top: multi ? 40 : 26, bottom: 66 },
+          legend: multi ? {
+            top: 4, right: 10, itemWidth: 12, itemHeight: 8, icon: 'roundRect',
+            textStyle: { color: '#9ec3e0', fontSize: 11 }
+          } : { show: false },
           tooltip: {
             trigger: 'axis', backgroundColor: 'rgba(8,20,36,.95)',
             borderColor: 'rgba(56,189,248,.3)', textStyle: { color: '#dbeafe', fontSize: 12 }
@@ -939,19 +1175,88 @@
             splitLine: { lineStyle: { color: 'rgba(56,189,248,.08)' } }
           },
           dataZoom: [{ type: 'inside' }, { type: 'slider', height: 16, bottom: 6, borderColor: 'transparent', backgroundColor: 'rgba(56,189,248,.06)', fillerColor: 'rgba(34,211,238,.15)', handleStyle: { color: '#22d3ee' }, textStyle: { color: '#6f8bad' } }],
-          series: [{
+          series: (list.length ? list : [{ points: [] }]).map((s, i) => ({
+            name: this.histSeries[i] ? this.histSeries[i].name : s.name,
             type: 'line', smooth: true, showSymbol: false,
-            lineStyle: { color: '#22d3ee', width: 2 },
-            areaStyle: {
+            lineStyle: { color: HIST_COLORS[i % HIST_COLORS.length], width: 2 },
+            itemStyle: { color: HIST_COLORS[i % HIST_COLORS.length] },
+            areaStyle: i === 0 ? {
               color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
                 { offset: 0, color: 'rgba(34,211,238,.35)' },
                 { offset: 1, color: 'rgba(34,211,238,0)' }
               ])
-            },
-            data: res.points
-          }]
-        });
+            } : undefined,
+            data: s.points || []
+          })),
+          color: HIST_COLORS
+        }, true);   /* notMerge：曲线条数变少时要整份替换，否则旧序列会残留 */
         try { this.histChart.resize(); } catch (e) { /* 容器切走时忽略 */ }
+      },
+
+      /* ---------------- 报警推送 ---------------- */
+      fillNotify(cfg) {
+        const c = cfg || {};
+        const pick = (base, src) => Object.assign({}, base, src || {});
+        this.notify = {
+          enabled: !!c.enabled,
+          min_level: Number(c.min_level || 1),
+          merge_sec: Number(c.merge_sec === 0 ? 0 : (c.merge_sec || 60)),
+          escalate_on: c.escalate_on !== false,
+          escalate_min: Number(c.escalate_min === 0 ? 0 : (c.escalate_min || 15)),
+          on_clear: !!c.on_clear,
+          quiet_on: !!c.quiet_on,
+          quiet_start: c.quiet_start || '22:00',
+          quiet_end: c.quiet_end || '07:00',
+          wecom: pick(this.notify.wecom, c.wecom),
+          dingtalk: pick(this.notify.dingtalk, c.dingtalk),
+          mail: pick(this.notify.mail, c.mail)
+        };
+        if (this.notify.mail.password === '******' || this.notify.mail.has_password) {
+          this.notify.mail.password = '';
+        }
+      },
+      notifyPayload() {
+        const c = JSON.parse(JSON.stringify(this.notify));
+        ['wecom', 'dingtalk', 'mail'].forEach((ch) => {
+          delete c[ch].webhook_shown;
+          delete c[ch].has_password;
+        });
+        if (c.mail.password === '******') c.mail.password = '';
+        return c;
+      },
+      async loadNotify() {
+        try {
+          const res = await api.get('/notify/config');
+          this.fillNotify(res.config);
+          await this.loadNotifyLog();
+        } catch (e) { this.notifyMsg = e.message; }
+      },
+      async loadNotifyLog() {
+        try {
+          const res = await api.get('/notify/log?limit=20');
+          this.notifyLog = res.rows || [];
+        } catch (e) { this.notifyLog = []; }
+      },
+      async saveNotify() {
+        this.notifyBusy = true;
+        this.notifyMsg = '';
+        try {
+          const res = await api.put('/notify/config', { config: this.notifyPayload() });
+          this.fillNotify(res.config);
+          this.toast('推送设置已保存', 'ok');
+          this.notifyMsg = '已保存 ' + new Date().toLocaleTimeString();
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.notifyBusy = false; }
+      },
+      async testNotify(ch) {
+        if (this.notifyTest[ch]) return;
+        this.notifyTest[ch] = true;
+        try {
+          const res = await api.post('/notify/test', { channel: ch });
+          this.toast((res.ok ? '✓ ' : '✗ ') + (res.channel_cn || ch) + '：' + (res.message || ''), res.ok ? 'ok' : 'err');
+          await this.loadNotifyLog();
+        } catch (e) { this.toast(e.message, 'err'); }
+        finally { this.notifyTest[ch] = false; }
       },
 
       /* ---------------- 设置 ---------------- */
