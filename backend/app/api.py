@@ -23,7 +23,7 @@ from .security import make_token, verify_token
 
 router = APIRouter(prefix="/api")
 START_TS = time.time()
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 # 角色：管理员（全部 + 用户管理）、工程师（配置 + 调试 + 写值）、操作员（只看 + 写值）
 ROLE_NAMES = {"admin": "管理员", "engineer": "工程师", "operator": "操作员"}

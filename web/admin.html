@@ -50,7 +50,7 @@
         </div>
       </nav>
       <div class="side-foot">
-        <div>v1.4.0 · {{ info.python || '' }}</div>
+        <div>v1.5.0 · {{ info.python || '' }}</div>
         <div>运行 {{ uptimeText }}</div>
       </div>
     </aside>
@@ -227,7 +227,7 @@
           <div class="card">
             <div class="card-hd"><h3>运行环境</h3><span class="hint">排查现场问题时把这几个数发给我即可</span></div>
             <div class="grid3">
-              <div class="field"><label>版本</label><div class="mono">v{{ (diag.system && diag.system.version) || info.version || '1.4.0' }}</div></div>
+              <div class="field"><label>版本</label><div class="mono">v{{ (diag.system && diag.system.version) || info.version || '1.5.0' }}</div></div>
               <div class="field"><label>已运行</label><div class="mono">{{ uptimeOf(diag.system && diag.system.uptime) }}</div></div>
               <div class="field"><label>系统 / Python</label><div class="mono">{{ (diag.system && diag.system.os) || info.os || '—' }} · Python {{ (diag.system && diag.system.python) || info.python || '—' }}</div></div>
               <div class="field"><label>点位总数</label><div class="mono">{{ (diag.system && diag.system.tags) || tags.length }} 个</div></div>
@@ -692,7 +692,7 @@
               <h2>NE-View 数据大屏</h2>
               <p>轻量工业数据大屏 · Web 组态 · 免构建部署</p>
               <div class="chips">
-                <span class="chip on">v{{ info.version || '1.4.0' }}</span>
+                <span class="chip on">v{{ info.version || '1.5.0' }}</span>
                 <span class="chip">Apache-2.0</span>
                 <span class="chip">Python {{ info.python || '3.13' }}</span>
                 <span class="chip">{{ info.os || 'Windows' }}</span>
@@ -711,6 +711,11 @@
               大屏采用<b>拖拽式编辑器</b>：把组件从左侧组件库拖进画布，改尺寸、绑点位、调颜色，保存即生效；
               支持多屏与翻页轮播。写值组件可以在大屏上直接下发设定，每次写值都会记入<b>操作审计表</b>
               （谁、什么时候、写了哪个点位、写了多少、回读是多少），可导出 CSV。
+            </p>
+            <p class="about-p">
+              任何组件都能挂<b>事件动作</b>（单击 / 按下 / 弹起）：写值、点动、按住（松手或断网 2.5 秒自动写 0）、
+              切屏、显隐、开网址、延时、语音、二次确认、跑脚本，点选即成、不用写代码；写值类动作只在服务端执行并审计。
+              报警支持<b>延时与回差</b>（不抖动）、优先级、<b>确认与限时搁置</b>、语音播报，每块屏还能单独限定可见角色。
             </p>
           </div>
 

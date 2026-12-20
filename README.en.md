@@ -11,15 +11,15 @@
 
 <p align="center"><a href="README.md">中文</a> · <b>English</b></p>
 
-A field-ready industrial dashboard: **drag-and-drop HMI editor + multi-screen pages + web admin console + write-with-audit**.
+A field-ready industrial dashboard: **drag-and-drop HMI editor + widget events + multi-screen pages + web admin console + write-with-audit**.
 Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end — no npm, no build step, no Docker, no database server.
 
 - **Copy and run**: the portable package ships its own Python runtime. Double-click `start.bat` — nothing to install, no internet needed.
 - **Drag and draw**: a real 1920×1080 canvas, drag widgets from the library, resize with 8 handles, snapping guides, undo/redo, multi-screen paging and auto-rotation — plus layers, groups, locking and multi-select alignment.
 - **Start from a template**: pump station / compressed air / power & energy screens, generated in one click with tags auto-matched by unit and name.
 - **Screen wizard**: scene → devices → binding preview → whole screen in three steps; an AI-written screen spec can also be validated and imported (no API key, no network).
-- **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back).
-- **See problems early**: threshold rules colour or blink a widget, an optional alarm sound, and a phone-friendly portrait view for on-call duty.
+- **Actually control**: write set-points straight from the dashboard; every write is recorded in an audit table (who, when, which tag, value written, value read back). Any widget can carry a click / press / release action chain — write, pulse, hold, navigate, show/hide, dialog, run script — all picked from the UI.
+- **See problems early**: threshold rules colour or blink a widget, plus alarm delay and deadband (no chatter), alarm sound and spoken alarms, acknowledge and time-limited shelving, and a phone-friendly portrait view for on-call duty.
 - **Screens that react**: each widget takes optional expressions for visibility, colour and text — `tag("MotorTemp") > 75 ? "#f43f5e" : "#22d3ee"` — no scripting needed.
 - **Small scripts when you need them**: NE Script (a restricted Python subset) runs on a timer, on tag change, on a new alarm or at start-up, in its own subprocess with a hard 6-second timeout and full write audit.
 - **No address memorising**: when adding a tag, click the `?` next to the address field to see the address formats for that driver (`40001` / `DB1.DBD0` / `D100` / `ns=2;s=...`), pick one and it is filled in — with the usual field pitfalls listed.
@@ -32,7 +32,7 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 
 ### Option A — portable package (recommended, zero dependencies)
 
-1. Download `ne-view-v1.4.0-win64.zip` from [Releases](../../releases/latest) (~26 MB, Python runtime included).
+1. Download `ne-view-v1.5.0-win64.zip` from [Releases](../../releases/latest) (~28 MB, Python runtime included).
 2. Extract the **whole folder** anywhere.
 3. Double-click `start.bat`, then open `http://127.0.0.1:8000/`.
 
@@ -153,7 +153,7 @@ Pin one screen on a player with `http://IP:8000/?screen=2`.
 
 ![Second screen](docs/images/大屏-第二屏.png)
 
-## 5. Writing values and the audit trail
+## 5. Writing values, events and the audit trail
 
 1. Mark the tag **writable** in *Tags* (BOOL becomes a switch, numeric becomes a *Set* button). To restrict who may write it, tick the allowed roles — leaving them empty means every signed-in role, and admin can always write.
 2. Log in from the dashboard (optional 30-day remember).
@@ -166,7 +166,7 @@ The audit table (*Admin → Operation log*) stores login success/failure, write 
 
 ![Audit log](docs/images/后台-操作日志.png)
 
-> `POST /api/tags/{id}/write` requires a token and a writable tag. Polling and writing use separate connections, so a write never breaks the trend. Start / stop / reset on buttons and faceplates use `POST /api/tags/{id}/pulse` (`{value, ms}`, 100–10000 ms) and the server resets the output when the time is up.
+> `POST /api/tags/{id}/write` requires a token and a writable tag. Polling and writing use separate connections, so a write never breaks the trend. Start / stop / reset on buttons and faceplates use `POST /api/tags/{id}/pulse` (`{value, ms}`, 100–10000 ms) and the server resets the output when the time is up. Widget events use `POST /api/screen/{screen_id}/event` (`{widget_id, event, dry_run}`); hold uses `POST /api/tags/{id}/hold`, `/hold/heartbeat` and `/hold/release`.
 
 ### Roles
 
@@ -265,7 +265,7 @@ if t > 75:
 ne-view\
 ├─ start.bat / install.bat        launcher / environment check
 ├─ runtime\                       portable Python 3.13 (release package only, not in git)
-├─ backend\                       run.py, selftest.py, app\ (main/api/engine/db/security/drivers)
+├─ backend\                       run.py, selftest.py, app\ (main/api/engine/events/scripts/wizard/templates/db/security/drivers)
 ├─ web\                           static front end (index / editor / admin), vendor\, img\
 ├─ data\                          runtime data (auto-created, not in git)
 │  ├─ ned.db                      config + history + alarms + audit
@@ -297,6 +297,8 @@ Port: `start.bat 8080`. Environment variables (all optional):
 | Mitsubishi no data | Enable SLMP / MC protocol in GX Works3, port 6000, 3E frame, binary |
 | Omron no data | Enable FINS/TCP 9600 in the CPU Ethernet settings; align the host node with the PLC `da1` |
 | Bars on the sides of the screen | Designed for 1920×1080 and scaled proportionally; use 1920×1080 + F11 |
+| No alarm sound or speech | Browsers only allow audio after the page has been clicked once; speech also needs the **Voice** button in the header; shelved and acknowledged alarms stay silent |
+| Hold output does not drop on release | The server writes 0 within 2.5 s; if it keeps output for 60 s, a reverse proxy is probably buffering the heartbeat `POST` |
 | Forgot the password | Stop the service, delete the row in the `users` table, restart to recreate the default account |
 
 ## 10. Contributing
