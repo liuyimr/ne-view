@@ -73,14 +73,15 @@ python backend/run.py 8000
 - **Control elements**: buttons toggle, set, reset, jog (pulse) or open a set-point dialog, with two labels, colour and a confirm step; lamps map a tag value to 2–4 colour/text states (optional blink, grey "bad quality"); a faceplate bundles run/fault lamps, start / stop / reset and auto/manual. Start/stop use a **server-side pulse** — write 1, the server writes 0 after N ms, so a dropped browser cannot leave an output energised. Elements grey out with the reason when the device is offline or the account lacks write permission.
 
 ![Control elements](docs/images/大屏-操作元件.png)
+- **Widget events**: attach a click / press / release action chain to any widget — write, pulse, hold (jog), navigate, show/hide, open URL, delay, speech, toast, confirm, run script. All picked from the UI, no code; write-type actions run on the server and are audited.
 - **Editor**: pixel positioning, 6px snapping, alignment guides, 8-way resize, arrow-key nudge, `Ctrl+D` duplicate, `Ctrl+Z/Y` undo/redo, `Ctrl+S` save, one-click preview.
 - **Layers & groups**: layer list with hide / lock / reorder, `Ctrl`-click to multi-select, `Ctrl+G` to group, six-way align and distribute.
 - **Threshold rules**: `>=` `>` `<=` `<` `==` per widget, recolour or blink on hit, one-click presets (high / warning / low).
 - **Multi-screen**: create / duplicate / rename / delete, bottom pager bar, `←` `→` / `PageUp` `PageDown` paging, `Home` `End`, per-screen carousel interval.
 - **Templates**: pump station, air compressor, power & energy — 12 widgets each, tags matched by unit + keyword, unmatched slots left empty.
-- **Alarms**: four thresholds (HH / H / L / LL), live alarm bar, searchable history, optional alarm sound on the dashboard.
-- **Mobile**: the same URL switches to a portrait list view on phones (`?mobile=1` to force), with write and alarm access.
-- **Roles**: admin / engineer / operator, enforced in both menu and API; configuration needs engineer+, user management is admin-only.
+- **Alarms**: four thresholds (HH / H / L / LL) plus **delay / deadband / priority**, live alarm bar, searchable history, optional alarm sound and **spoken alarms** (browser TTS); every alarm can be **acknowledged** (records who) or **shelved** for a limited time with a mandatory reason.
+- **Mobile**: the same URL switches to a portrait list view on phones (`?mobile=1` to force), with write, alarm view and acknowledge.
+- **Roles**: admin / engineer / operator, enforced in both menu and API; configuration needs engineer+, user management is admin-only; each screen can also limit its **visible roles**.
 - **Diagnostics**: per-device reads, errors, success rate, average/max latency, last error and database size, with a one-click driver restart.
 - **History**: sampled into SQLite, trend playback in admin, auto-purge by age (180 days default), single-file database.
 - **Write + audit**: login on the dashboard, write is read back immediately, both success and failure are logged, CSV export.
@@ -176,6 +177,44 @@ The audit table (*Admin → Operation log*) stores login success/failure, write 
 | operator | view dashboard, alarms, history, write | menus and APIs both restricted, configuration is blocked |
 
 *Admin → Users* lets you add accounts, change roles and reset passwords. Menus are hidden by role **and** the API checks again (`403`), so it is not just a UI curtain. Change `admin/admin123` before going live.
+
+### Widget events (click / press / release)
+
+Select a widget in the editor, open **Events** at the bottom of the property panel, and attach a declarative action chain to any of the three events. No code needed — pick an action, fill the parameters.
+
+| Action | What it does | Notes |
+| --- | --- | --- |
+| Write / Pulse | write a value; pulse resets after N ms | executed on the server, always audited |
+| Hold (jog) | output stays 1 while pressed, 0 on release | safe on release, page switch, browser close |
+| Release | end the hold session | second line of defence with the server deadman |
+| Navigate / Show / Hide | screen switching and visibility | executed in the browser |
+| Open URL | reports, camera pages | `http(s)://` or same-origin paths only |
+| Delay | wait between actions | ≤5 s per chain in total |
+| Beep / Speech / Toast | on-site feedback | speech uses the browser TTS |
+| Confirm | confirmation dialog first | put it at the head of the chain |
+| Run script | trigger a NE Script | engineer or above |
+
+> **Safety boundary**: write-type actions run **only on the server**, exactly like a manual write — the same "tag writable + write role + device online" checks apply and every write is audited. The browser never gets a bypass. A chain is limited to 10 actions (max 5 writes), and the same user, widget and event can only fire once per 500 ms.
+
+![Editor events](docs/images/编辑器-事件面板.png)
+
+**Hold** fits jog-style outputs (a cylinder, a conveyor) that must stop the moment the operator lets go: the page sends a heartbeat every 800 ms, and the server writes 0 after 2.5 s without one (60 s maximum per hold). A manual write or pulse takes over immediately.
+
+### Alarm acknowledge, shelve, delay and deadband
+
+- **Delay**: the condition must hold for N seconds before the alarm fires, so short spikes are ignored.
+- **Deadband**: a high alarm clears at `high - deadband`, a low alarm at `low + deadband`, so the value doesn't chatter around the threshold.
+- **Priority**: high-high / low-low are P1, high is P2, low is P3; lists are sorted by priority.
+- **Acknowledge**: records who acknowledged and when, for shift handover.
+- **Shelve**: 1–240 minutes with a **mandatory reason**; no sound, no speech while shelved, auto-restored when it expires.
+
+![Alarm acknowledge and shelve](docs/images/大屏-报警确认.png)
+
+> APIs: `POST /api/alarms/{id}/ack`, `POST /api/alarms/{id}/shelve` (`{minutes, reason}`), `POST /api/alarms/{id}/unshelve`, `GET /api/alarms?active=1`. The **Voice** button in the dashboard header toggles spoken alarms (browser TTS, no cloud service required).
+
+### Per-screen visibility
+
+Each screen can be limited to: everyone / signed-in users / engineers and admins / admins only. Screens you may not see are dropped from the pager, a direct `?screen=` link falls back to the first visible screen, and the API returns `403`. Admins and engineers always see every screen, so you can't lock yourself out.
 
 ## 6. Scripts and expressions
 

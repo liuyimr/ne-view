@@ -174,6 +174,15 @@
         <div class="row"><label>轮播</label><input type="number" min="0" max="3600" step="5" v-model.number="screen.options.rotate" @focus="snap">
           <span style="font-size:11px;color:#55708c">秒</span></div>
         <div class="hint">0 = 不自动轮播；多屏时大屏底部会出现页面切换按钮。</div>
+        <div class="row"><label>可见角色</label>
+          <select v-model="screen.allowed_roles" @change="dirty = true">
+            <option value="">所有人（含未登录）</option>
+            <option value="admin,engineer,operator">仅登录用户</option>
+            <option value="admin,engineer">仅工程师和管理员</option>
+            <option value="admin">仅管理员</option>
+          </select>
+        </div>
+        <div class="hint">整屏权限：不在这份名单里的账号，大屏翻页看不到这一屏，直接开链接也会被挡。</div>
         <div class="btn-row" style="margin-top:8px">
           <button @click="duplicateScreen">复制本屏</button>
           <button class="danger" @click="removeScreen">删除本屏</button>
@@ -414,6 +423,105 @@
                  :placeholder="exprSample('text')">
         </div>
         <div class="hint" v-if="exprMsg">{{ exprMsg }}</div>
+
+        <!-- 事件动作：点击 / 按下 / 弹起 -->
+        <div class="sec-t" style="margin-top:14px"><span>事件动作</span><span>点击 · 按下 · 弹起</span></div>
+        <div class="hint">
+          点这个组件时做什么：切屏 / 写值 / 点动 / 按住 / 显示隐藏 / 打开链接 / 延时 / 响铃 / 语音 / 跑脚本。<br>
+          写值类动作由服务端执行并记审计；<b>按住</b>会持续输出、松手或断网 2.5 秒自动写 0。
+        </div>
+        <div class="ev-tabs">
+          <button v-for="e in EVENTS" :key="e.k" :class="{ on: evTab === e.k }" @click="evTab = e.k">
+            {{ e.n }}<b v-if="evCount(sel, e.k)">{{ evCount(sel, e.k) }}</b>
+          </button>
+        </div>
+        <div class="ev-list">
+          <div class="ev-card" v-for="(a, i) in evActions(sel, evTab)" :key="i">
+            <div class="ev-hd">
+              <select v-model="a.act" @change="onActChange(a)">
+                <option v-for="t in ACTION_TYPES" :key="t.k" :value="t.k">{{ t.n }}</option>
+              </select>
+              <button class="mini" :disabled="i === 0" @click="moveAct(i, -1)" title="上移">↑</button>
+              <button class="mini" :disabled="i >= evActions(sel, evTab).length - 1" @click="moveAct(i, 1)" title="下移">↓</button>
+              <button class="mini del" @click="removeAct(i)" title="删除">×</button>
+            </div>
+            <div class="ev-bd">
+              <template v-if="a.act === 'nav'">
+                <label>目标屏幕</label>
+                <select v-model.number="a.screen">
+                  <option v-for="s in screens" :key="s.id" :value="s.id">{{ s.name }}</option>
+                </select>
+              </template>
+              <template v-else-if="a.act === 'write' || a.act === 'pulse' || a.act === 'hold' || a.act === 'release'">
+                <label>点位</label>
+                <select v-model.number="a.tag">
+                  <option :value="undefined" disabled>选择可写点位</option>
+                  <option v-for="t in writableTags" :key="t.id" :value="t.id">{{ t.name }}（{{ t.address }}）</option>
+                </select>
+                <template v-if="a.act !== 'release'">
+                  <label>写入值</label>
+                  <input type="text" v-model="a.value" placeholder="1 / 0 / 数字">
+                </template>
+                <template v-if="a.act === 'pulse'">
+                  <label>点动时长(ms)</label>
+                  <input type="number" v-model.number="a.ms" placeholder="800">
+                </template>
+                <template v-if="a.act === 'hold'">
+                  <label>最长按住(ms)</label>
+                  <input type="number" v-model.number="a.max_ms" placeholder="60000">
+                </template>
+              </template>
+              <template v-else-if="a.act === 'show' || a.act === 'hide'">
+                <label>组件</label>
+                <select v-model.number="a.widget">
+                  <option :value="undefined" disabled>选择本屏组件</option>
+                  <option v-for="w in widgets" :key="w.id" :value="w.id">{{ w.title || typeName(w.type) }} #{{ w.id }}</option>
+                </select>
+              </template>
+              <template v-else-if="a.act === 'open_url'">
+                <label>链接</label>
+                <input type="text" v-model="a.url" placeholder="https://…">
+              </template>
+              <template v-else-if="a.act === 'delay'">
+                <label>等待(ms，单链最多 5000)</label>
+                <input type="number" v-model.number="a.ms" placeholder="1000">
+              </template>
+              <template v-else-if="a.act === 'sound'">
+                <label>方式</label>
+                <select v-model="a.kind">
+                  <option value="beep">提示音</option>
+                  <option value="speak">语音播报</option>
+                </select>
+                <template v-if="a.kind === 'speak'">
+                  <label>播报文字</label>
+                  <input type="text" v-model="a.text" placeholder="例如：一号泵已启动">
+                </template>
+              </template>
+              <template v-else-if="a.act === 'toast'">
+                <label>提示文字</label>
+                <input type="text" v-model="a.text" placeholder="例如：已切换到手动">
+              </template>
+              <template v-else-if="a.act === 'confirm'">
+                <label>确认文案</label>
+                <input type="text" v-model="a.text" placeholder="确认执行该操作吗？">
+                <div class="hint" style="margin:6px 0 0">确认动作只在链首生效：用户点取消，整条动作链都不执行。</div>
+              </template>
+              <template v-else-if="a.act === 'script'">
+                <label>脚本</label>
+                <select v-model.number="a.id">
+                  <option :value="undefined" disabled>选择脚本（需工程师权限）</option>
+                  <option v-for="s in scripts" :key="s.id" :value="s.id">{{ s.name }}</option>
+                </select>
+              </template>
+            </div>
+          </div>
+          <div v-if="!evActions(sel, evTab).length" class="ev-empty">还没有动作，点下面「+ 添加动作」。</div>
+        </div>
+        <div class="btn-row">
+          <button @click="addAct">+ 添加动作</button>
+          <button @click="testEvent">试运行</button>
+        </div>
+        <div class="hint" v-if="evMsg">{{ evMsg }}</div>
       </div>
 
       <div class="sec" v-else>

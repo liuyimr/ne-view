@@ -396,18 +396,24 @@
               </div>
             </div>
             <table class="data">
-              <thead><tr><th style="width:80px">等级</th><th>内容</th><th style="width:140px">设备</th><th style="width:160px">发生时间</th><th style="width:160px">恢复时间</th><th style="width:80px">确认</th></tr></thead>
+              <thead><tr><th style="width:66px">优先</th><th style="width:80px">等级</th><th>内容</th><th style="width:130px">设备</th><th style="width:150px">发生时间</th><th style="width:150px">恢复时间</th><th style="width:170px">状态</th></tr></thead>
               <tbody>
-                <tr v-if="!alarms.length"><td colspan="6" class="empty-row">暂无记录</td></tr>
+                <tr v-if="!alarms.length"><td colspan="7" class="empty-row">暂无记录</td></tr>
                 <tr v-for="a in alarms" :key="a.id">
+                  <td><span class="badge" :class="a.priority === 1 ? 'err' : (a.priority === 3 ? 'info' : 'warn')">P{{ a.priority || 2 }}</span></td>
                   <td><span class="badge" :class="a.level === 'hihi' || a.level === 'high' ? 'err' : 'info'">{{ levelText(a.level) }}</span></td>
-                  <td>{{ a.message }}</td>
+                  <td>
+                    {{ a.message }}
+                    <span v-if="isShelved(a)" class="muted" style="font-size:11px">（已搁置：{{ a.shelve_reason }}）</span>
+                  </td>
                   <td class="muted">{{ a.device_name }}</td>
                   <td class="mono muted">{{ fmtTime(a.ts) }}</td>
                   <td class="mono muted">{{ a.cleared_at ? fmtTime(a.cleared_at) : '—' }}</td>
                   <td>
-                    <span v-if="a.ack" class="badge on">已确认</span>
+                    <span v-if="a.ack" class="badge on" :title="a.ack_by ? ('确认人：' + a.ack_by) : ''">{{ a.ack_by || '已确认' }}</span>
                     <button v-else class="btn sm" @click="ack(a)">确认</button>
+                    <button v-if="!a.cleared_at && !isShelved(a)" class="btn sm" @click="shelve(a)">搁置</button>
+                    <button v-else-if="isShelved(a)" class="btn sm" @click="unshelve(a)">取消搁置</button>
                   </td>
                 </tr>
               </tbody>
@@ -882,6 +888,11 @@
         <div class="field"><label>高限</label><input type="number" v-model.number="tagForm.alarm_high"></div>
         <div class="field"><label>高高限</label><input type="number" v-model.number="tagForm.alarm_hihi"></div>
       </div>
+      <div class="grid2" style="margin-top:8px">
+        <div class="field"><label>报警延时（秒）</label><input type="number" min="0" max="3600" v-model.number="tagForm.alarm_delay"></div>
+        <div class="field"><label>回差（工程值）</label><input type="number" min="0" step="0.1" v-model.number="tagForm.alarm_deadband"></div>
+      </div>
+      <div class="formula">延时：越限要连续保持这么久才报警，躲开瞬时抖动。回差：报警后要回落超过这个量才恢复，避免在阈值附近反复报。都填 0 就是原来的边沿报警。</div>
       <div class="row" style="padding:2px 0 4px">
         <label><input type="checkbox" v-model="tagForm.record" style="width:auto;margin-right:6px">记录历史</label>
         <label style="margin-left:16px"><input type="checkbox" v-model="tagForm.writable" style="width:auto;margin-right:6px">允许写入</label>

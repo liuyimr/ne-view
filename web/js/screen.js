@@ -43,9 +43,12 @@
         logoOk: true,
         /* 移动端 */
         isMobile: false, mobTab: 'data',
-        /* 报警声 */
+        /* 报警声 / 语音播报 */
         soundOn: localStorage.getItem('ne_sound') !== '0',
+        voiceOn: localStorage.getItem('ne_voice') !== '0',
         audioCtx: null, knownAlarms: {},
+        /* 组件事件：按住（jog）会话，靠心跳续期，断了由服务端 deadman 兜底 */
+        pressedWidget: null, holdTags: [], holdTimer: null,
         /* 写值 / 登录 */
         authToken: localStorage.getItem('ne_screen_token') || '',
         authUser: localStorage.getItem('ne_screen_user') || '',
@@ -74,7 +77,10 @@
       },
       alarmList() {
         const order = { hihi: 0, high: 1, low: 2, lolo: 3 };
-        return Object.values(this.alarms).sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9) || b.ts - a.ts);
+        /* 先按优先级（P1 高），再按等级，最后按时间 */
+        return Object.values(this.alarms).sort((a, b) =>
+          (a.priority || order[a.level] + 1 || 9) - (b.priority || order[b.level] + 1 || 9)
+          || (order[a.level] ?? 9) - (order[b.level] ?? 9) || b.ts - a.ts);
       },
       /* 隐藏的组件不渲染到大屏 */
       visibleWidgets() {
@@ -295,11 +301,69 @@
         if (this.soundOn) { this.armAudio(); this.beep(1); this.toast('报警声已开启', 'ok'); }
         else this.toast('报警声已静音', '');
       },
-      /* 只对「新高报/高报」响，避免每次刷新都叫 */
+      toggleVoice() {
+        this.voiceOn = !this.voiceOn;
+        localStorage.setItem('ne_voice', this.voiceOn ? '1' : '0');
+        if (this.voiceOn) this.speak('语音播报已开启');
+        else this.toast('语音播报已关闭', '');
+      },
+      /* 中文语音播报：浏览器没有中文语音包时静默失败，不影响大屏 */
+      speak(text) {
+        try {
+          if (!text || !window.speechSynthesis) return;
+          const u = new SpeechSynthesisUtterance(String(text).slice(0, 80));
+          u.lang = 'zh-CN';
+          u.rate = 1.05;
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(u);
+        } catch (e) { /* 忽略 */ }
+      },
+      isShelved(a) {
+        if (!a) return false;
+        if (a.shelved) return true;
+        return !!(a.shelved_until && a.shelved_until * 1000 > Date.now());
+      },
+      /* 只对「新高报/高报」响，避免每次刷新都叫；已搁置的不响不播 */
       checkAlarms(list) {
-        const fresh = list.filter((a) => ['hihi', 'high'].includes(a.level) && !this.knownAlarms[a.id]);
+        const fresh = list.filter((a) => ['hihi', 'high'].includes(a.level)
+          && !this.knownAlarms[a.id] && !this.isShelved(a));
         list.forEach((a) => { this.knownAlarms[a.id] = 1; });
-        if (fresh.length) this.beep(fresh.length);
+        if (!fresh.length) return;
+        this.beep(fresh.length);
+        if (this.voiceOn) {
+          const txt = fresh.slice(0, 2).map((a) => String(a.message || '').replace(/[：:]/g, ' ')).join('，');
+          this.speak(txt);
+        }
+      },
+      async ackAlarm(a) {
+        if (!this.authToken) { this.toast('请先登录再确认报警', 'err'); return; }
+        try {
+          const r = await fetch(`/api/alarms/${a.id}/ack`, {
+            method: 'POST', headers: { Authorization: 'Bearer ' + this.authToken }
+          });
+          if (r.status === 401) { this.authToken = ''; this.toast('登录已过期，请重新登录', 'err'); return; }
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.detail || '确认失败');
+          a.ack = 1; a.ack_by = d.ack_by || this.authUser; a.ack_at = d.ack_at;
+          this.toast('已确认：' + (a.message || ''), 'ok');
+        } catch (e) { this.toast(e.message || '确认失败', 'err'); }
+      },
+      async shelveAlarm(a) {
+        if (!this.authToken) { this.toast('请先登录再搁置报警', 'err'); return; }
+        const reason = window.prompt(`搁置「${a.message || '该报警'}」的原因（15 分钟内不再响铃，可填写检修/调试）：`, '');
+        if (reason === null) return;
+        if (!reason.trim()) { this.toast('搁置必须填写原因', 'err'); return; }
+        try {
+          const r = await fetch(`/api/alarms/${a.id}/shelve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.authToken },
+            body: JSON.stringify({ minutes: 15, reason: reason.trim() })
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.detail || '搁置失败');
+          a.shelved_until = d.shelved_until; a.shelve_reason = reason.trim(); a.ack = 1;
+          this.toast('已搁置 15 分钟：' + reason.trim(), 'ok');
+        } catch (e) { this.toast(e.message || '搁置失败', 'err'); }
       },
       rowLimit(w) {
         const h = Number(w.px_h) || 130;
@@ -537,6 +601,129 @@
         const id = ++this.toastSeq;
         this.toasts.push({ id, msg, type: type || '' });
         setTimeout(() => { this.toasts = this.toasts.filter((t) => t.id !== id); }, 3200);
+      },
+
+      /* ---------------- 组件事件（点击 / 按下 / 弹起） ----------------
+         写值类动作全部由服务端按动作链执行并审计；前端只处理切屏、显隐、
+         弹窗、链接、声音这类无副作用动作，避免浏览器端被注入任意脚本。 */
+      authHeaders() {
+        const h = {};
+        if (this.authToken) h.Authorization = 'Bearer ' + this.authToken;
+        return h;
+      },
+      wEvents(w) {
+        const e = (w.options || {}).events;
+        return e && typeof e === 'object' ? e : {};
+      },
+      eventList(w, ev) {
+        const a = this.wEvents(w)[ev];
+        return Array.isArray(a) ? a.filter((x) => x && x.act) : [];
+      },
+      hasEvent(w, ev) {
+        return this.eventList(w, ev).length > 0;
+      },
+      /* 事件链首个动作是 confirm 时，前端先弹确认，取消则整链不执行 */
+      needsConfirm(w, ev) {
+        const a = this.eventList(w, ev)[0];
+        return !!(a && a.act === 'confirm');
+      },
+      async runEvents(w, ev, fallback) {
+        const acts = this.eventList(w, ev);
+        if (!acts.length) { if (fallback) fallback(); return; }
+        const head = acts[0];
+        if (head && head.act === 'confirm') {
+          const label = { onPress: '按下', onRelease: '弹起' }[ev] || '点击';
+          const q = (head.text || `确认执行「${w.title || '该组件'}」的${label}动作？`)
+            .replace('{name}', w.title || '');
+          if (!this.confirmBox(q)) return;
+        }
+        try {
+          const r = await fetch(`/api/screen/${this.screenId}/event`, {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, this.authHeaders()),
+            body: JSON.stringify({ widget_id: w.id, event: ev })
+          });
+          if (r.status === 401) { this.authToken = ''; this.toast('登录已过期，请重新登录', 'err'); return; }
+          const d = await r.json().catch(() => ({}));
+          if (d.throttled) return;
+          if (!d.ok) this.toast(d.error || '事件执行失败', 'err');
+          (d.results || []).forEach((x) => {
+            if (x.act === 'hold' && x.ok && x.tag_id) this.startHoldBeat(x.tag_id, w);
+            else if (x.act === 'release' && x.ok && x.tag_id) this.stopHold(x.tag_id);
+          });
+          this.applySteps(d.steps || []);
+        } catch (e) { this.toast('事件请求失败，请检查网络', 'err'); }
+      },
+      applySteps(steps) {
+        steps.forEach((s) => {
+          if (!s) return;
+          if (s.act === 'nav') this.loadScreen(s.screen);
+          else if (s.act === 'show') this.setWidgetHidden(s.widget, false);
+          else if (s.act === 'hide') this.setWidgetHidden(s.widget, true);
+          else if (s.act === 'open_url' && s.url) window.open(s.url, '_blank', 'noopener');
+          else if (s.act === 'sound') {
+            if (s.kind === 'speak') this.speak(s.text);
+            else { this.armAudio(); this.beep(1); }
+          } else if (s.act === 'toast' && s.text) this.toast(s.text, 'ok');
+        });
+      },
+      /* 运行时显隐只改本地，不动后端配置，刷新后恢复设计态 */
+      setWidgetHidden(id, hidden) {
+        const w = this.widgets.find((x) => x.id === id);
+        if (!w) return;
+        w.hidden = !!hidden;
+        this.widgets = this.widgets.slice();
+      },
+      widgetClick(w, fallback) {
+        if (this.hasEvent(w, 'onClick')) { this.runEvents(w, 'onClick', fallback); return; }
+        if (fallback) fallback();
+      },
+      widgetDown(w) {
+        this.pressedWidget = w.id;
+        if (this.hasEvent(w, 'onPress')) this.runEvents(w, 'onPress');
+      },
+      widgetUp(w) {
+        if (!w || this.pressedWidget === w.id) this.pressedWidget = null;
+        if (w && this.hasEvent(w, 'onRelease')) this.runEvents(w, 'onRelease');
+        this.releaseAllHolds();          /* 没配 onRelease 也要兜底松手 */
+      },
+      /* 按住心跳：800ms 一次，断网/切后台超过 2.5s 由服务端自动写 0 */
+      startHoldBeat(tagId, w) {
+        if (!tagId) return;
+        if (!this.holdTags.includes(tagId)) this.holdTags.push(tagId);
+        if (!this.holdTimer) this.holdTimer = setInterval(() => this.beatHolds(), 800);
+        if (this.pressedWidget === null || (w && this.pressedWidget !== w.id)) this.stopHold(tagId);
+      },
+      async beatHolds() {
+        if (!this.holdTags.length) {
+          clearInterval(this.holdTimer);
+          this.holdTimer = null;
+          return;
+        }
+        for (const tid of [...this.holdTags]) {
+          try {
+            const r = await fetch(`/api/tags/${tid}/hold/heartbeat`, { method: 'POST', headers: this.authHeaders() });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || d.ok === false || d.expired) this.holdTags = this.holdTags.filter((x) => x !== tid);
+          } catch (e) { /* 断网就交给服务端 deadman */ }
+        }
+      },
+      async stopHold(tagId) {
+        this.holdTags = this.holdTags.filter((x) => x !== tagId);
+        if (!this.holdTags.length && this.holdTimer) {
+          clearInterval(this.holdTimer);
+          this.holdTimer = null;
+        }
+        try { await fetch(`/api/tags/${tagId}/hold/release`, { method: 'POST', headers: this.authHeaders() }); } catch (e) { /* 已超时复位 */ }
+      },
+      releaseAllHolds() {
+        const tids = [...this.holdTags];
+        if (!tids.length) return;
+        if (this.holdTimer) { clearInterval(this.holdTimer); this.holdTimer = null; }
+        this.holdTags = [];
+        tids.forEach((tid) => {
+          fetch(`/api/tags/${tid}/hold/release`, { method: 'POST', headers: this.authHeaders() }).catch(() => {});
+        });
       },
       openLogin() {
         this.loginErr = '';
@@ -863,11 +1050,13 @@
         const q = new URLSearchParams(location.search);
         const want = parseInt(q.get('screen') || '1', 10);
         this.screenId = Number.isNaN(want) || want < 1 ? 1 : want;
-        const res = await fetch('/api/monitor/bootstrap?screen_id=' + this.screenId);
+        const res = await fetch('/api/monitor/bootstrap?screen_id=' + this.screenId,
+          { headers: this.authHeaders() });
         const boot = await res.json();
         this.screen = boot.screen || {};
         this.widgets = (boot.screen && boot.screen.widgets) || [];
         this.screens = boot.screens || [];
+        if (this.screen.id) this.screenId = this.screen.id;   /* 无权看原屏时后端会回退 */
         if (this.screens.length && !this.screens.some((s) => s.id === this.screenId)) {
           this.screenId = this.screens[0].id;
           await this.loadScreen(this.screenId);
@@ -886,16 +1075,17 @@
 
       /* ---------- 多屏 ---------- */
       async loadScreen(id) {
-        this.screenId = id;
         try {
-          const r = await fetch('/api/screen?screen_id=' + id);
+          const r = await fetch('/api/screen?screen_id=' + id, { headers: this.authHeaders() });
+          if (r.status === 403) { this.toast('当前账号没有这块屏幕的查看权限', 'err'); return; }
           const s = await r.json();
+          this.screenId = id;
           this.screen = s || {};
           this.widgets = (s && s.widgets) || [];
           await this.prefill();
         } catch (e) { /* 保持旧屏，等下一轮轮询 */ }
         const url = new URL(location.href);
-        url.searchParams.set('screen', String(id));
+        url.searchParams.set('screen', String(this.screenId));
         history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
       },
       screenLabel(s) { return s.name || ('第 ' + s.id + ' 屏'); },
@@ -1054,6 +1244,12 @@
       window.addEventListener('mousemove', this._mm);
       this._kd = (e) => this.onKey(e);
       window.addEventListener('keydown', this._kd);
+      /* 按住（jog）五路兜底：手指滑出组件、来电切后台、系统弹窗都会走到这里 */
+      this._pu = () => { this.pressedWidget = null; this.releaseAllHolds(); };
+      window.addEventListener('pointerup', this._pu);
+      window.addEventListener('pointercancel', this._pu);
+      this._vis = () => { if (document.hidden) this.releaseAllHolds(); };
+      document.addEventListener('visibilitychange', this._vis);
       this.resize();
       this.boot().catch((e) => console.error(e));
     },
@@ -1063,6 +1259,10 @@
       window.removeEventListener('resize', this.resize);
       window.removeEventListener('mousemove', this._mm);
       this._kd && window.removeEventListener('keydown', this._kd);
+      this._pu && window.removeEventListener('pointerup', this._pu);
+      this._pu && window.removeEventListener('pointercancel', this._pu);
+      this._vis && document.removeEventListener('visibilitychange', this._vis);
+      this.releaseAllHolds();
       this.ws && this.ws.close();
     }
   }).mount('#app');

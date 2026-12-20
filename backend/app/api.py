@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import db, engine, templates, wizard
+from . import db, engine, events, templates, wizard
 from . import scripts as scripting
 from .config import DB_PATH, TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
@@ -32,7 +32,7 @@ ROLE_KEYS = tuple(ROLE_NAMES)
 TAG_COLUMNS = [
     "name", "address", "data_type", "word_order", "scale", "offset", "decimals", "unit",
     "length", "writable", "write_roles", "record", "sim", "alarm_enabled", "alarm_hihi",
-    "alarm_high", "alarm_low", "alarm_lolo", "sort",
+    "alarm_high", "alarm_low", "alarm_lolo", "alarm_delay", "alarm_deadband", "sort",
 ]
 
 
@@ -72,6 +72,36 @@ def require_admin(user: dict = Depends(current_user)) -> dict:
     if role_of(user) != "admin":
         raise HTTPException(status_code=403, detail="只有管理员可以管理账号")
     return user
+
+
+def optional_user(authorization: str | None = Header(default=None),
+                  token: str | None = Query(default=None)) -> dict | None:
+    """大屏既要支持匿名访问，又要能识别登录用户做整屏权限过滤，所以这里不抛 401。"""
+    raw = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw = authorization[7:].strip()
+    raw = raw or token
+    return verify_token(raw) or None
+
+
+def _screen_roles(row: dict) -> list[str]:
+    return [p for p in str((row or {}).get("allowed_roles") or "").split(",") if p]
+
+
+def _screen_visible(row: dict, user: dict | None) -> bool:
+    """整屏可见角色：空表示公开；管理员始终可见；其余按角色名单。"""
+    roles = _screen_roles(row)
+    if not roles:
+        return True
+    role = role_of(user)
+    if role == "admin":
+        return True
+    return role in roles
+
+
+def _can_manage_screens(user: dict | None) -> bool:
+    """配置角色（工程师/管理员）不受整屏可见性限制，否则编辑器会看不到自己负责的屏。"""
+    return role_of(user) in ("admin", "engineer")
 
 
 # ------------------------------------------------------------------ 模型
@@ -114,6 +144,8 @@ class TagIn(BaseModel):
     alarm_high: float | None = None
     alarm_low: float | None = None
     alarm_lolo: float | None = None
+    alarm_delay: int = 0
+    alarm_deadband: float = 0
     sort: int = 0
 
 
@@ -168,6 +200,7 @@ class ScreenIn(BaseModel):
     subtitle: str = ""
     options: dict[str, Any] = {}
     sort: int = 0
+    allowed_roles: str | None = None      # None = 不改（老客户端保存时不会误清空整屏权限）
 
 
 class SettingsIn(BaseModel):
@@ -676,6 +709,7 @@ def write_tag(tag_id: int, body: WriteIn, request: Request, user: dict = Depends
                  value=vtxt, ok=False, message=reason, ip=ip)
         raise HTTPException(status_code=code, detail=reason)
     _cancel_pulse(tag_id)                   # 手动写值覆盖未完成的点动，避免被定时复位
+    events.cancel_hold(tag_id)
     ok, msg, back = _write_once(row, body.value, user, ip)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -698,6 +732,7 @@ def pulse_tag(tag_id: int, body: PulseIn, request: Request, user: dict = Depends
         raise HTTPException(status_code=code, detail=reason)
     ms = max(100, min(int(body.ms or 800), 10000))
     _cancel_pulse(tag_id)
+    events.cancel_hold(tag_id)
     ok, msg, back = _write_once(row, body.value, user, ip, note=f"点动（{ms}ms 后自动复位）：")
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -719,51 +754,154 @@ def pulse_tag(tag_id: int, body: PulseIn, request: Request, user: dict = Depends
     return {"ok": True, "ms": ms, "readback": back}
 
 
+# ------------------------------------------------------------------ 按住（jog）与 deadman
+class HoldIn(BaseModel):
+    value: Any = 1
+    max_ms: int = 0
+
+
+class EventIn(BaseModel):
+    widget_id: int
+    event: str = "onClick"
+    dry_run: bool = False
+
+
+@router.post("/tags/{tag_id}/hold")
+def hold_tag(tag_id: int, body: HoldIn, request: Request, user: dict = Depends(current_user)):
+    """按住写值：立刻写 value 并登记会话，前端每秒心跳续期；断网/超时由后台自动写 0。"""
+    row = db.one("SELECT * FROM tags WHERE id=?", (tag_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="点位不存在")
+    try:
+        return events.hold_begin(row, body.value, user, _client_ip(request), int(body.max_ms or 0))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/tags/{tag_id}/hold/heartbeat")
+def hold_heartbeat(tag_id: int, user: dict = Depends(current_user)):
+    try:
+        return events.hold_heartbeat(tag_id, user)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/tags/{tag_id}/hold/release")
+def hold_release(tag_id: int, user: dict = Depends(current_user)):
+    try:
+        return events.hold_release(tag_id, user)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.get("/holds")
+def list_holds(user: dict = Depends(require_config)):
+    return {"holds": events.active_holds()}
+
+
+@router.post("/screen/{screen_id}/event")
+def run_widget_event(screen_id: int, body: EventIn, request: Request,
+                     user: dict | None = Depends(optional_user)):
+    """组件事件入口：前端只报 widget_id + event，写值由服务端按动作链执行并审计。"""
+    widget = db.one("SELECT * FROM widgets WHERE id=?", (body.widget_id,))
+    if not widget:
+        raise HTTPException(status_code=404, detail="组件不存在")
+    if int(widget["screen_id"]) != int(screen_id):
+        raise HTTPException(status_code=400, detail="组件不属于该屏幕")
+    event = str(body.event or "onClick")
+    if event not in ("onClick", "onPress", "onRelease"):
+        raise HTTPException(status_code=400, detail="不支持的事件类型")
+    ip = _client_ip(request)
+    who = (user or {}).get("u") or ip or "anonymous"
+    if not body.dry_run and events._guard_hit((who, body.widget_id, event)):
+        return {"ok": False, "throttled": True, "steps": [], "results": [],
+                "error": "操作过于频繁，请稍后再试"}
+    out = events.run_chain(widget, event, user, ip, dry_run=bool(body.dry_run))
+    if body.dry_run:
+        out["describe"] = events.describe_actions(
+            events.normalize_actions(events._widget_events(widget).get(event)))
+    return out
+
+
 # ------------------------------------------------------------------ 大屏与组件
-@router.get("/screen")
-def get_screen(screen_id: int = 1):
+def _screen_payload(screen_id: int) -> dict:
     row = db.one("SELECT * FROM screens WHERE id=?", (screen_id,))
     if not row:
-        row = {"id": 1, "name": "主屏", "title": "", "subtitle": "", "options": "{}"}
+        row = {"id": 1, "name": "主屏", "title": "", "subtitle": "", "options": "{}",
+               "allowed_roles": ""}
     out = dict(row)
     try:
         out["options"] = json.loads(row.get("options") or "{}")
     except json.JSONDecodeError:
         out["options"] = {}
+    out["allowed_roles"] = str(row.get("allowed_roles") or "")
     out["widgets"] = [_widget_out(w) for w in
                       db.query("SELECT * FROM widgets WHERE screen_id=? ORDER BY sort, id", (screen_id,))]
     return out
 
 
+def _screen_row(screen_id: int) -> dict | None:
+    return db.one("SELECT * FROM screens WHERE id=?", (screen_id,))
+
+
+@router.get("/screen")
+def get_screen(screen_id: int = 1, user: dict | None = Depends(optional_user)):
+    row = _screen_row(screen_id)
+    if row and not _can_manage_screens(user) and not _screen_visible(row, user):
+        raise HTTPException(status_code=403, detail="当前账号没有这块屏幕的查看权限")
+    return _screen_payload(screen_id)
+
+
 @router.put("/screen/{screen_id}")
 def update_screen(screen_id: int, body: ScreenIn, user: dict = Depends(require_config)):
-    db.execute(
-        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)"
-        " ON CONFLICT(id) DO UPDATE SET name=excluded.name, title=excluded.title,"
-        " subtitle=excluded.subtitle, options=excluded.options, sort=excluded.sort",
-        (screen_id, body.name, body.title, body.subtitle, json.dumps(body.options, ensure_ascii=False),
-         body.sort),
-    )
+    if body.allowed_roles is None:
+        db.execute(
+            "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET name=excluded.name, title=excluded.title,"
+            " subtitle=excluded.subtitle, options=excluded.options, sort=excluded.sort",
+            (screen_id, body.name, body.title, body.subtitle,
+             json.dumps(body.options, ensure_ascii=False), body.sort),
+        )
+    else:
+        db.execute(
+            "INSERT INTO screens(id,name,title,subtitle,options,sort,allowed_roles)"
+            " VALUES(?,?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET name=excluded.name, title=excluded.title,"
+            " subtitle=excluded.subtitle, options=excluded.options, sort=excluded.sort,"
+            " allowed_roles=excluded.allowed_roles",
+            (screen_id, body.name, body.title, body.subtitle,
+             json.dumps(body.options, ensure_ascii=False), body.sort,
+             _clean_roles(body.allowed_roles)),
+        )
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ 多屏管理
-@router.get("/screens")
-def list_screens():
+def _screens_payload(user: dict | None) -> list[dict]:
     rows = db.query("SELECT * FROM screens ORDER BY sort, id")
     counts = {r["screen_id"]: r["c"] for r in
               db.query("SELECT screen_id, COUNT(*) AS c FROM widgets GROUP BY screen_id")}
     out = []
     for row in rows:
+        if not _can_manage_screens(user) and not _screen_visible(row, user):
+            continue
         item = dict(row)
         try:
             item["options"] = json.loads(row.get("options") or "{}")
         except json.JSONDecodeError:
             item["options"] = {}
+        item["allowed_roles"] = str(row.get("allowed_roles") or "")
         item["widget_count"] = counts.get(row["id"], 0)
         item["sort"] = int(row.get("sort") or 0)
         out.append(item)
-    return {"screens": out}
+    return out
+
+
+@router.get("/screens")
+def list_screens(user: dict | None = Depends(optional_user)):
+    return {"screens": _screens_payload(user)}
 
 
 @router.post("/screens")
@@ -772,9 +910,11 @@ def create_screen(body: ScreenIn, user: dict = Depends(require_config)):
     max_sort = (db.one("SELECT COALESCE(MAX(sort),0) AS m FROM screens") or {}).get("m", 0)
     sid = int(max_id) + 1
     db.execute(
-        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO screens(id,name,title,subtitle,options,sort,allowed_roles)"
+        " VALUES(?,?,?,?,?,?,?)",
         (sid, body.name or f"第 {sid} 屏", body.title, body.subtitle,
-         json.dumps(body.options or {"cols": 12, "rows": 8}, ensure_ascii=False), int(max_sort) + 1),
+         json.dumps(body.options or {"cols": 12, "rows": 8}, ensure_ascii=False),
+         int(max_sort) + 1, _clean_roles(body.allowed_roles or "")),
     )
     return {"id": sid}
 
@@ -798,9 +938,10 @@ def duplicate_screen(screen_id: int, user: dict = Depends(require_config)):
     max_sort = (db.one("SELECT COALESCE(MAX(sort),0) AS m FROM screens") or {}).get("m", 0)
     sid = int(max_id) + 1
     db.execute(
-        "INSERT INTO screens(id,name,title,subtitle,options,sort) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO screens(id,name,title,subtitle,options,sort,allowed_roles)"
+        " VALUES(?,?,?,?,?,?,?)",
         (sid, f"{src['name']} 副本", src["title"], src["subtitle"], src.get("options") or "{}",
-         int(max_sort) + 1),
+         int(max_sort) + 1, src.get("allowed_roles") or ""),
     )
     for w in db.query("SELECT * FROM widgets WHERE screen_id=? ORDER BY sort, id", (screen_id,)):
         db.execute(
@@ -882,21 +1023,28 @@ def save_layout(body: LayoutIn, user: dict = Depends(require_config)):
 
 # ------------------------------------------------------------------ 运行数据
 @router.get("/monitor/bootstrap")
-def bootstrap(screen_id: int = 1):
+def bootstrap(screen_id: int = 1, user: dict | None = Depends(optional_user)):
+    screens = _screens_payload(user)
+    visible_ids = [int(s["id"]) for s in screens]
+    if visible_ids and int(screen_id) not in visible_ids:
+        # 无权访问请求的屏时退回第一块可见屏，大屏不会白屏
+        screen_id = visible_ids[0]
     devices = [_device_out(r) for r in db.query("SELECT * FROM devices ORDER BY id")]
     tags = [_tag_out(r) for r in db.query("SELECT * FROM tags ORDER BY device_id, sort, id")]
-    screen = get_screen(screen_id)
+    screen = _screen_payload(screen_id)
     settings = {r["key"]: r["value"] for r in db.query("SELECT * FROM settings")}
     snap = engine.runtime.snapshot()
     return {
         "screen": screen,
-        "screens": list_screens()["screens"],
+        "screens": screens,
         "devices": devices,
         "tags": tags,
         "settings": settings,
         "values": snap["values"],
         "device_state": snap["devices"],
-        "alarms": list(snap["alarms"].values()),
+        "alarms": sorted(snap["alarms"].values(),
+                         key=lambda a: (a.get("priority") or 2, -(a.get("ts") or 0))),
+        "user": {"u": (user or {}).get("u") or "", "r": role_of(user)} if user else None,
     }
 
 
@@ -934,24 +1082,77 @@ def alarms(active_only: bool = True, limit: int = 200):
         rows = db.query(
             "SELECT a.*, t.name AS tag_name, t.unit AS unit, d.name AS device_name"
             " FROM alarms a LEFT JOIN tags t ON t.id=a.tag_id LEFT JOIN devices d ON d.id=a.device_id"
-            " WHERE a.cleared_at IS NULL ORDER BY a.ts DESC LIMIT ?", (limit,))
+            " WHERE a.cleared_at IS NULL"
+            " ORDER BY COALESCE(a.priority,2), a.ts DESC LIMIT ?", (limit,))
     else:
         rows = db.query(
             "SELECT a.*, t.name AS tag_name, t.unit AS unit, d.name AS device_name"
             " FROM alarms a LEFT JOIN tags t ON t.id=a.tag_id LEFT JOIN devices d ON d.id=a.device_id"
             " ORDER BY a.ts DESC LIMIT ?", (limit,))
+    now = int(time.time())
+    for r in rows:
+        r["shelved"] = bool(r.get("shelved_until") and r["shelved_until"] > now)
     return {"alarms": rows}
+
+
+class ShelveIn(BaseModel):
+    minutes: int = 15
+    reason: str = ""
 
 
 @router.post("/alarms/{alarm_id}/ack")
 def ack_alarm(alarm_id: int, user: dict = Depends(current_user)):
-    db.execute("UPDATE alarms SET ack=1 WHERE id=?", (alarm_id,))
-    return {"ok": True}
+    now = int(time.time())
+    row = db.one("SELECT * FROM alarms WHERE id=?", (alarm_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="报警不存在")
+    db.execute("UPDATE alarms SET ack=1, ack_at=?, ack_by=? WHERE id=?",
+               (now, user.get("u", ""), alarm_id))
+    engine.runtime.patch_alarm(alarm_id, ack=1, ack_at=now, ack_by=user.get("u", ""))
+    db.oplog(kind="alarm", username=user.get("u", ""), tag_id=row.get("tag_id"),
+             tag_name=row.get("tag_name") or "", value="", ok=True,
+             message=f"确认报警：{row.get('message') or ''}")
+    return {"ok": True, "ack_at": now, "ack_by": user.get("u", "")}
 
 
 @router.post("/alarms/ack-all")
 def ack_all(user: dict = Depends(current_user)):
-    db.execute("UPDATE alarms SET ack=1 WHERE cleared_at IS NULL")
+    now = int(time.time())
+    rows = db.query("SELECT id FROM alarms WHERE cleared_at IS NULL AND ack=0")
+    db.execute("UPDATE alarms SET ack=1, ack_at=?, ack_by=? WHERE cleared_at IS NULL",
+               (now, user.get("u", "")))
+    for r in rows:
+        engine.runtime.patch_alarm(r["id"], ack=1, ack_at=now, ack_by=user.get("u", ""))
+    db.oplog(kind="alarm", username=user.get("u", ""), ok=True,
+             message=f"一键确认 {len(rows)} 条活动报警")
+    return {"ok": True, "count": len(rows)}
+
+
+@router.post("/alarms/{alarm_id}/shelve")
+def shelve_alarm(alarm_id: int, body: ShelveIn, user: dict = Depends(current_user)):
+    """搁置：N 分钟内不再响铃/播报，但记录保留、原因必填，到点自动恢复。"""
+    row = db.one("SELECT * FROM alarms WHERE id=?", (alarm_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="报警不存在")
+    minutes = max(1, min(int(body.minutes or 15), 240))
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="搁置必须填写原因，便于事后追溯")
+    until = int(time.time()) + minutes * 60
+    db.execute("UPDATE alarms SET shelved_until=?, shelve_by=?, shelve_reason=?, ack=1, ack_at=?, ack_by=?"
+               " WHERE id=?", (until, user.get("u", ""), reason, int(time.time()), user.get("u", ""), alarm_id))
+    engine.runtime.patch_alarm(alarm_id, shelved_until=until, shelve_by=user.get("u", ""),
+                               shelve_reason=reason, ack=1)
+    db.oplog(kind="alarm", username=user.get("u", ""), tag_id=row.get("tag_id"),
+             ok=True, message=f"搁置报警 {minutes} 分钟：{reason}")
+    return {"ok": True, "shelved_until": until}
+
+
+@router.post("/alarms/{alarm_id}/unshelve")
+def unshelve_alarm(alarm_id: int, user: dict = Depends(current_user)):
+    db.execute("UPDATE alarms SET shelved_until=0 WHERE id=?", (alarm_id,))
+    engine.runtime.patch_alarm(alarm_id, shelved_until=0)
+    db.oplog(kind="alarm", username=user.get("u", ""), ok=True, message=f"取消搁置 报警#{alarm_id}")
     return {"ok": True}
 
 

@@ -28,6 +28,28 @@
     button: '操作按钮', lamp: '指示灯', faceplate: '设备面板'
   };
 
+  /* 事件只做声明式动作链，不开放浏览器端任意脚本 */
+  const EVENTS = [
+    { k: 'onClick', n: '单击' },
+    { k: 'onPress', n: '按下' },
+    { k: 'onRelease', n: '弹起' }
+  ];
+  const ACTION_TYPES = [
+    { k: 'write', n: '写值' },
+    { k: 'pulse', n: '点动' },
+    { k: 'hold', n: '按住（jog）' },
+    { k: 'release', n: '松开/复位' },
+    { k: 'nav', n: '切换屏幕' },
+    { k: 'show', n: '显示组件' },
+    { k: 'hide', n: '隐藏组件' },
+    { k: 'confirm', n: '二次确认' },
+    { k: 'open_url', n: '打开链接' },
+    { k: 'sound', n: '声音/播报' },
+    { k: 'toast', n: '提示条' },
+    { k: 'delay', n: '延时等待' },
+    { k: 'script', n: '执行脚本' }
+  ];
+
   createApp({
     data() {
       return {
@@ -47,6 +69,8 @@
         tmpId: -1,
         tplModal: false, templates: [], tplBusy: '', layersOpen: true,
         exprMsg: '',
+        EVENTS, ACTION_TYPES,
+        evTab: 'onClick', evMsg: '', scripts: [],
         toast: { msg: '', type: '' }
       };
     },
@@ -88,6 +112,10 @@
       pickedTags() {
         const ids = (this.sel && this.sel.tags) || [];
         return ids.map((id) => this.tags.find((t) => t.id === id)).filter(Boolean);
+      },
+      /* 事件里可选的写值点位：只列允许写入的，避免配了写不进去 */
+      writableTags() {
+        return this.tags.filter((t) => t.writable);
       }
     },
     methods: {
@@ -165,6 +193,10 @@
         this.tags = tags.tags || tags || [];
         this.devices = devs.devices || devs || [];
         this.settings = (st && st.settings) || st || {};
+        try {
+          const sc = await this.api('/api/scripts');
+          this.scripts = sc.scripts || [];
+        } catch (e) { this.scripts = []; }
         if (!this.screens.length) {
           this.screens = [{ id: 1, name: '主屏' }];
         }
@@ -175,7 +207,8 @@
         const opt = Object.assign({ rotate: 0, cols: 12, rows: 8 }, s.options || {});
         this.screen = {
           id: s.id || id, name: s.name || '主屏', title: s.title || '',
-          subtitle: s.subtitle || '', options: opt
+          subtitle: s.subtitle || '', options: opt,
+          allowed_roles: s.allowed_roles || ''
         };
         this.widgets = (s.widgets || []).map((w) => ({
           id: w.id, type: w.type, title: w.title || '', subtitle: w.subtitle || '',
@@ -227,6 +260,30 @@
           this.toastMsg('已删除', 'ok');
         } catch (e) { this.toastMsg(e.message, 'err'); }
       },
+      /* 保存前清洗动作链：剔除没填完的空动作，避免大屏端点到一条空提示 */
+      cleanEvents(opts) {
+        const o = JSON.parse(JSON.stringify(opts || {}));
+        const ev = o.events;
+        if (!ev || typeof ev !== 'object') return o;
+        for (const k of Object.keys(ev)) {
+          const list = Array.isArray(ev[k]) ? ev[k] : [];
+          ev[k] = list.filter((a) => {
+            if (!a || !ACTION_TYPES.some((t) => t.k === a.act)) return false;
+            if (a.act === 'toast') return String(a.text || '').trim() !== '';
+            if (a.act === 'sound') return a.kind === 'beep' || String(a.text || '').trim() !== '';
+            if (['write', 'pulse', 'hold', 'release'].includes(a.act)) return !!a.tag;
+            if (a.act === 'nav') return !!a.screen;
+            if (a.act === 'show' || a.act === 'hide') return !!a.widget;
+            if (a.act === 'open_url') return String(a.url || '').trim() !== '';
+            if (a.act === 'script') return !!a.id;
+            if (a.act === 'delay') return Number(a.ms) > 0;
+            return true;
+          });
+          if (!ev[k].length) delete ev[k];
+        }
+        if (!Object.keys(ev).length) delete o.events;
+        return o;
+      },
       async save() {
         if (this.saving) return;
         this.saving = true;
@@ -236,7 +293,8 @@
             body: {
               name: this.screen.name || '主屏', title: this.screen.title || '',
               subtitle: this.screen.subtitle || '',
-              options: this.screen.options || {}, sort: this.screens.find((s) => s.id === this.screenId)?.sort || 0
+              options: this.screen.options || {}, sort: this.screens.find((s) => s.id === this.screenId)?.sort || 0,
+              allowed_roles: this.screen.allowed_roles || ''
             }
           });
           const alive = new Set(this.widgets.filter((w) => w.id > 0).map((w) => w.id));
@@ -246,7 +304,7 @@
           for (const w of this.widgets) {
             const body = {
               screen_id: this.screenId, type: w.type, title: w.title || '', subtitle: w.subtitle || '',
-              tags: w.tags || [], options: w.options || {}, x: 0, y: 0, w: 1, h: 1,
+              tags: w.tags || [], options: this.cleanEvents(w.options), x: 0, y: 0, w: 1, h: 1,
               px_x: Math.round(w.px_x), px_y: Math.round(w.px_y),
               px_w: Math.round(w.px_w), px_h: Math.round(w.px_h), z: w.z || 0, sort: 0,
               locked: !!w.locked, hidden: !!w.hidden, group_id: w.group_id || ''
@@ -796,6 +854,68 @@
         if (kind === 'visible') return 'tag("电机温度") > 75';
         if (kind === 'color') return 'tag("电机温度") > 75 ? "#f43f5e" : "#22d3ee"';
         return 'tag("运行状态") == 1 ? "自动运行" : "已停机"';
+      },
+
+      /* ---------------- 事件动作链 ---------------- */
+      evActions(w, key) {
+        if (!w) return [];
+        if (!w.options) w.options = {};
+        if (!w.options.events) w.options.events = {};
+        if (!Array.isArray(w.options.events[key])) w.options.events[key] = [];
+        return w.options.events[key];
+      },
+      evCount(w, key) {
+        return w ? this.evActions(w, key).length : 0;
+      },
+      addAct() {
+        const list = this.evActions(this.sel, this.evTab);
+        if (!this.sel) return;
+        if (list.length >= 10) { this.evMsg = '单次事件最多 10 个动作'; return; }
+        this.snap();
+        list.push({ act: 'toast', text: '' });
+        this.dirty = true;
+        this.evMsg = '';
+      },
+      removeAct(i) {
+        this.snap();
+        this.evActions(this.sel, this.evTab).splice(i, 1);
+        this.dirty = true;
+      },
+      moveAct(i, d) {
+        const list = this.evActions(this.sel, this.evTab);
+        const j = i + d;
+        if (j < 0 || j >= list.length) return;
+        this.snap();
+        const [item] = list.splice(i, 1);
+        list.splice(j, 0, item);
+        this.dirty = true;
+      },
+      /* 切换动作类型时清掉不相关字段，避免上个动作的 tag/值一起存进去 */
+      onActChange(a) {
+        ['tag', 'value', 'ms', 'max_ms', 'screen', 'widget', 'url', 'text', 'kind', 'id']
+          .forEach((k) => { delete a[k]; });
+        if (a.act === 'sound') a.kind = 'beep';
+        if (a.act === 'pulse') a.ms = 800;
+        if (a.act === 'hold') a.max_ms = 60000;
+        this.dirty = true;
+        this.evMsg = '';
+      },
+      async testEvent() {
+        if (!this.sel) return;
+        if (!(this.sel.id > 0)) { this.evMsg = '新加的组件请先保存，再试运行'; return; }
+        this.evMsg = '正在校验…';
+        try {
+          const r = await this.api(`/api/screen/${this.screenId}/event`, {
+            method: 'POST',
+            body: { widget_id: this.sel.id, event: this.evTab, dry_run: true }
+          });
+          if (r.empty) { this.evMsg = '这个事件还没有动作'; return; }
+          if (!r.ok) { this.evMsg = '✗ ' + (r.error || '校验失败'); return; }
+          const txt = r.describe && r.describe.length ? r.describe.join(' → ') : '无动作';
+          this.evMsg = '✓ 将依次执行：' + txt;
+        } catch (e) {
+          this.evMsg = '✗ ' + (e.message || '校验失败');
+        }
       },
       toastMsg(msg, type) {
         this.toast = { msg, type: type || '' };

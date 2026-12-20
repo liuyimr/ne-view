@@ -11,6 +11,8 @@ from . import db
 from .drivers import DriverError, create_driver
 
 ALARM_LEVELS = {"hihi": "高高限", "high": "高限", "low": "低限", "lolo": "低低限"}
+# 报警优先级：1 最高（高高限 / 低低限），2 高限，3 低限
+ALARM_PRIORITY = {"hihi": 1, "lolo": 1, "high": 2, "low": 3}
 RETRY_SECONDS = 5.0
 
 
@@ -22,6 +24,8 @@ class Runtime:
         self.values: dict[int, dict] = {}
         self.devices: dict[int, dict] = {}
         self.alarms: dict[int, dict] = {}
+        # 报警延时用：tag_id -> (level, 首次越限时间)；连续满足 delay 秒才真正报警
+        self.alarm_pending: dict[int, tuple[str, float]] = {}
         self.stats: dict[int, dict] = {}
         self.workers: dict[int, "DeviceWorker"] = {}
         self.started = False
@@ -153,43 +157,72 @@ class Runtime:
             pass
 
     def _check_alarm(self, tag: dict, value: Any) -> None:
+        """阈值判定：支持回差（deadband）防抖动、延时（delay）防瞬时越限、优先级分级。"""
         if not tag.get("alarm_enabled") or isinstance(value, str):
+            # 关闭报警开关后，之前遗留的活动报警要收掉，否则大屏会一直挂着一条永不清除的报警
+            if not tag.get("alarm_enabled"):
+                tid0 = tag["id"]
+                self.alarm_pending.pop(tid0, None)
+                with self.lock:
+                    left = self.alarms.pop(tid0, None)
+                if left:
+                    db.execute("UPDATE alarms SET cleared_at=? WHERE id=?",
+                               (int(time.time()), left["id"]))
             return
         try:
             v = float(value)
         except (TypeError, ValueError):
             return
-        level = None
-        hihi, high = tag.get("alarm_hihi"), tag.get("alarm_high")
-        low, lolo = tag.get("alarm_low"), tag.get("alarm_lolo")
-        if hihi is not None and v >= hihi:
-            level = "hihi"
-        elif high is not None and v >= high:
-            level = "high"
-        elif lolo is not None and v <= lolo:
-            level = "lolo"
-        elif low is not None and v <= low:
-            level = "low"
-
         tid = tag["id"]
         with self.lock:
             current = self.alarms.get(tid)
-            if current and current.get("level") == level:
-                return
+        prev = (current or {}).get("level")
+        band = float(tag.get("alarm_deadband") or 0)
+        hihi, high = tag.get("alarm_hihi"), tag.get("alarm_high")
+        low, lolo = tag.get("alarm_low"), tag.get("alarm_lolo")
+
+        level = None
+        if hihi is not None and v >= hihi:
+            level = "hihi"
+        elif high is not None and v >= (high - (band if prev in ("high", "hihi") else 0)):
+            level = "high"
+        elif lolo is not None and v <= lolo:
+            level = "lolo"
+        elif low is not None and v <= (low + (band if prev in ("low", "lolo") else 0)):
+            level = "low"
+
+        if current and current.get("level") == level:
+            self.alarm_pending.pop(tid, None)
+            return
         if level is None:
+            self.alarm_pending.pop(tid, None)
             if current:
                 db.execute("UPDATE alarms SET cleared_at=? WHERE id=?", (int(time.time()), current["id"]))
                 with self.lock:
                     self.alarms.pop(tid, None)
             return
 
+        # 延时确认：越限要连续保持 delay 秒，抖动一下不报
+        delay = max(0, int(tag.get("alarm_delay") or 0))
+        if delay > 0:
+            nowf = time.time()
+            pending = self.alarm_pending.get(tid)
+            if not pending or pending[0] != level:
+                self.alarm_pending[tid] = (level, nowf)
+                return
+            if nowf - pending[1] < delay:
+                return
+        self.alarm_pending.pop(tid, None)
+
         now = int(time.time())
         msg = f"{tag['name']} {ALARM_LEVELS[level]}：{v:g}{tag.get('unit') or ''}"
+        prio = ALARM_PRIORITY.get(level, 2)
         if current:
             db.execute("UPDATE alarms SET cleared_at=? WHERE id=?", (now, current["id"]))
         aid = db.execute(
-            "INSERT INTO alarms(tag_id, device_id, level, message, value, ts, ack) VALUES(?,?,?,?,?,?,0)",
-            (tid, tag["device_id"], level, msg, v, now),
+            "INSERT INTO alarms(tag_id, device_id, level, message, value, ts, ack, priority)"
+            " VALUES(?,?,?,?,?,?,0,?)",
+            (tid, tag["device_id"], level, msg, v, now, prio),
         )
         with self.lock:
             self.alarms[tid] = {
@@ -200,7 +233,17 @@ class Runtime:
                 "message": msg,
                 "value": v,
                 "ts": now,
+                "ack": 0,
+                "priority": prio,
+                "shelved_until": 0,
             }
+
+    def patch_alarm(self, alarm_id: int, **fields: Any) -> None:
+        """确认 / 搁置后同步运行态，WebSocket 下一帧就能反映出来。"""
+        with self.lock:
+            for a in self.alarms.values():
+                if int(a.get("id") or 0) == int(alarm_id):
+                    a.update(fields)
 
     # ---------------------------------------------------------- 快照
     def snapshot(self) -> dict:

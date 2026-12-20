@@ -269,9 +269,16 @@
   .mob-al .lv { flex: none; height: 19px; padding: 0 6px; border-radius: 4px; font-size: 10px; line-height: 19px;
     color: #2b0510; background: #f43f5e; font-weight: 700; }
   .mob-al.low .lv, .mob-al.lolo .lv { background: #3b82f6; color: #04121f; }
-  .al-m { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .al-m { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
   .al-m b { font-size: 12.5px; color: #dbeafe; font-weight: 500; }
   .al-m em { font-style: normal; font-size: 10.5px; color: #5f7d9e; font-family: var(--num-font); }
+  .mob-al.shelved { opacity: .55; }
+  .mob-ack {
+    flex: none; align-self: center; height: 26px; padding: 0 9px; border-radius: 13px; font-size: 11px;
+    font-family: inherit; cursor: pointer; color: #9fc4e0;
+    background: rgba(56,189,248,.08); border: 1px solid rgba(56,189,248,.22);
+  }
+  .mob-ack.on { color: #6ee7b7; border-color: rgba(52,211,153,.42); background: rgba(52,211,153,.12); }
   .mob-tabs {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: 1fr 1fr;
     background: rgba(6,16,30,.96); border-top: 1px solid rgba(56,189,248,.18); backdrop-filter: blur(10px);
@@ -313,6 +320,11 @@
           <span>{{ soundOn ? '🔊' : '🔇' }}</span>
           <span v-if="alarmCount">报警 {{ alarmCount }}</span>
         </button>
+        <button class="auth-chip" :class="{ on: voiceOn }" @click="toggleVoice"
+                :title="voiceOn ? '语音播报已开，点击关闭' : '已关闭，点击开启语音播报'">
+          <span>🗣</span>
+          <span>语音</span>
+        </button>
         <button class="auth-chip" :class="{ on: !!authToken }" @click="authToken ? logout() : openLogin()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="4" y="10" width="16" height="10" rx="2"></rect>
@@ -333,11 +345,14 @@
                :class="{ 'no-frame': ['text','button','lamp'].includes(w.type), blink: ruleOf(w) && ruleOf(w).blink, 'expr-off': !exprVisible(w) }"
                :style="panelStyle(w)"
                :data-writable="writableTagOf(w) ? '1' : '0'"
-               @click="writableTagOf(w) && askWrite(writableTagOf(w))">
+               @click="widgetClick(w, () => writableTagOf(w) && askWrite(writableTagOf(w)))"
+               @pointerdown="widgetDown(w)"
+               @pointerup="widgetUp(w)"
+               @pointercancel="widgetUp(w)">
 
         <!-- 操作按钮 -->
         <div v-if="w.type === 'button'" class="btn-w" :style="Object.assign(btnStyle(w), { '--btn-fs': Math.round(Math.min(40, Math.max(14, (Number(w.px_h) || 120) * 0.24))) + 'px' })"
-             :title="btnTitle(w)" @click.stop="pressButton(w)">
+             :title="btnTitle(w)" @click.stop="widgetClick(w, () => pressButton(w))">
           <span class="btn-ic">{{ btnIcon(w) }}</span>
           <span class="btn-tx">{{ btnText(w) }}</span>
           <span class="btn-st">{{ btnTag(w) ? btnTag(w).name : '未绑定点位' }}</span>
@@ -369,10 +384,10 @@
             <span v-if="fpSlot(w, 'fault')">{{ fpSlot(w, 'fault').name }} <b>{{ fpVal(w, 'fault') }}</b></span>
           </div>
           <div class="fp-btns">
-            <button class="fp-btn" :disabled="!canWrite(fpSlot(w, 'start'))" @click.stop="fpPress(w, 'start')">启动</button>
-            <button class="fp-btn stop" :disabled="!canWrite(fpSlot(w, 'stop'))" @click.stop="fpPress(w, 'stop')">停止</button>
+            <button class="fp-btn" :disabled="!canWrite(fpSlot(w, 'start'))" @click.stop="widgetClick(w, () => fpPress(w, 'start'))">启动</button>
+            <button class="fp-btn stop" :disabled="!canWrite(fpSlot(w, 'stop'))" @click.stop="widgetClick(w, () => fpPress(w, 'stop'))">停止</button>
             <button v-if="fpSlot(w, 'reset')" class="fp-btn reset"
-                    :disabled="!canWrite(fpSlot(w, 'reset'))" @click.stop="fpPress(w, 'reset')">复位</button>
+                    :disabled="!canWrite(fpSlot(w, 'reset'))" @click.stop="widgetClick(w, () => fpPress(w, 'reset'))">复位</button>
           </div>
         </div>
 
@@ -445,10 +460,15 @@
 
             <div v-else-if="w.type === 'alarms'" class="alarm-list" style="padding:10px 12px">
               <div v-if="!alarmList.length" class="empty empty-ok">✓ 当前无活动报警</div>
-              <div v-for="a in alarmList.slice(0, alarmRows(w))" :key="a.id" class="alarm-item" :class="a.level">
+              <div v-for="a in alarmList.slice(0, alarmRows(w))" :key="a.id" class="alarm-item"
+                   :class="[a.level, { shelved: isShelved(a) }]">
                 <span class="lv">{{ levelText(a.level) }}</span>
-                <span class="msg">{{ a.message }}</span>
+                <span class="msg">{{ a.message }}<em v-if="isShelved(a)" class="shv">已搁置</em></span>
                 <span class="tm">{{ hhmmss(a.ts) }}</span>
+                <button class="ack-b" :class="{ on: a.ack }"
+                        :title="a.ack ? ('已确认 ' + (a.ack_by || '')) : '确认报警（记录确认人）'"
+                        @click.stop="ackAlarm(a)">✓</button>
+                <button class="ack-b sv" title="搁置 15 分钟（需填原因）" @click.stop="shelveAlarm(a)">⏱</button>
               </div>
             </div>
 
@@ -523,9 +543,10 @@
 
       <template v-else>
         <div v-if="!alarmList.length" class="mob-empty ok">✓ 当前没有活动报警</div>
-        <div v-for="a in alarmList" :key="a.id" class="mob-al" :class="a.level">
+        <div v-for="a in alarmList" :key="a.id" class="mob-al" :class="[a.level, { shelved: isShelved(a) }]">
           <span class="lv">{{ levelText(a.level) }}</span>
-          <div class="al-m"><b>{{ a.message }}</b><em>{{ hhmmss(a.ts) }}</em></div>
+          <div class="al-m"><b>{{ a.message }}</b><em>{{ hhmmss(a.ts) }}<span v-if="isShelved(a)"> · 已搁置</span></em></div>
+          <button class="mob-ack" :class="{ on: a.ack }" @click.stop="ackAlarm(a)">{{ a.ack ? '已确认' : '确认' }}</button>
         </div>
       </template>
     </section>

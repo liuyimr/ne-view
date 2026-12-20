@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import api, db, engine
+from . import api, db, engine, events
 from . import scripts as scripting
 from .config import WEB_DIR
 
@@ -19,6 +19,7 @@ async def lifespan(app: FastAPI):
     db.init_db()
     engine.runtime.start()
     scripting.manager.start()
+    events.start_hold_guard()        # 按住（jog）deadman 守护：超时自动写 0
     yield
     scripting.manager.stop()
     engine.runtime.stop()

@@ -711,7 +711,8 @@
         return {
           device_id: this.tagDeviceId, name: '', address: '', data_type: 'auto', word_order: 'auto',
           scale: 1, offset: 0, decimals: 2, unit: '', length: 0, writable: false, write_roles: '', record: true,
-          sim: '', alarm_enabled: true, alarm_hihi: null, alarm_high: null, alarm_low: null, alarm_lolo: null, sort: 0
+          sim: '', alarm_enabled: true, alarm_hihi: null, alarm_high: null, alarm_low: null, alarm_lolo: null,
+          alarm_delay: 0, alarm_deadband: 0, sort: 0
         };
       },
       openTag(t) {
@@ -742,7 +743,9 @@
             alarm_hihi: numOrNull(f.alarm_hihi),
             alarm_high: numOrNull(f.alarm_high),
             alarm_low: numOrNull(f.alarm_low),
-            alarm_lolo: numOrNull(f.alarm_lolo)
+            alarm_lolo: numOrNull(f.alarm_lolo),
+            alarm_delay: Math.max(0, Math.min(3600, numOrNull(f.alarm_delay) ?? 0)),
+            alarm_deadband: Math.max(0, numOrNull(f.alarm_deadband) ?? 0)
           });
           if (this.editTagId) await api.put('/tags/' + this.editTagId, body);
           else await api.post('/tags', body);
@@ -873,6 +876,32 @@
       },
       async ackAll() {
         try { await api.post('/alarms/ack-all', {}); await this.loadAlarms(); this.toast('已全部确认', 'ok'); } catch (e) { this.toast(e.message, 'err'); }
+      },
+      isShelved(a) {
+        if (!a) return false;
+        if (a.shelved) return true;
+        return !!(a.shelved_until && a.shelved_until * 1000 > Date.now());
+      },
+      async shelve(a) {
+        const reason = window.prompt(`搁置「${a.message}」多久？（分钟，1-240）\n搁置期间不响铃不播报，到点自动恢复。`, '15');
+        if (reason === null) return;
+        const minutes = parseInt(reason, 10);
+        if (!minutes || minutes < 1 || minutes > 240) { this.toast('请输入 1-240 之间的分钟数', 'err'); return; }
+        const why = window.prompt('搁置原因（必填，会记入审计）：', '');
+        if (why === null) return;
+        if (!why.trim()) { this.toast('搁置必须填写原因', 'err'); return; }
+        try {
+          await api.post(`/alarms/${a.id}/shelve`, { minutes, reason: why.trim() });
+          await this.loadAlarms();
+          this.toast(`已搁置 ${minutes} 分钟`, 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
+      },
+      async unshelve(a) {
+        try {
+          await api.post(`/alarms/${a.id}/unshelve`, {});
+          await this.loadAlarms();
+          this.toast('已取消搁置', 'ok');
+        } catch (e) { this.toast(e.message, 'err'); }
       },
 
       /* ---------------- 历史 ---------------- */

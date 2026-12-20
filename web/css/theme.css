@@ -226,6 +226,17 @@ html, body {
 }
 .alarm-item .msg { flex: 1; font-size: 12.5px; color: #d8e9fb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alarm-item .tm { font-size: 11px; color: var(--muted); font-family: var(--num-font); flex: none; }
+.alarm-item .shv { font-style: normal; margin-left: 6px; font-size: 10px; color: var(--amber); }
+.alarm-item.shelved { opacity: .55; border-left-style: dashed; }
+.alarm-item .ack-b {
+  flex: none; width: 22px; height: 22px; line-height: 1; border-radius: 4px; cursor: pointer;
+  font-size: 12px; font-family: inherit; padding: 0;
+  background: rgba(56, 189, 248, .08); border: 1px solid rgba(56, 189, 248, .22); color: #9fc4e0;
+  transition: .15s;
+}
+.alarm-item .ack-b:hover { background: rgba(56, 189, 248, .18); color: #d7f1ff; }
+.alarm-item .ack-b.on { background: rgba(52, 211, 153, .16); border-color: rgba(52, 211, 153, .45); color: #6ee7b7; }
+.alarm-item .ack-b.sv:hover { border-color: rgba(245, 158, 11, .5); color: #fcd34d; }
 @keyframes slideIn { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 
 .empty { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 12.5px; }

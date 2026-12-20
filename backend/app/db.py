@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS tags (
     sim TEXT DEFAULT '',
     alarm_enabled INTEGER DEFAULT 1,
     alarm_hihi REAL, alarm_high REAL, alarm_low REAL, alarm_lolo REAL,
+    alarm_delay INTEGER DEFAULT 0,
+    alarm_deadband REAL DEFAULT 0,
     sort INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tags_device ON tags(device_id);
@@ -67,7 +69,8 @@ CREATE TABLE IF NOT EXISTS screens (
     title TEXT NOT NULL,
     subtitle TEXT DEFAULT '',
     options TEXT DEFAULT '{}',
-    sort INTEGER DEFAULT 0
+    sort INTEGER DEFAULT 0,
+    allowed_roles TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS widgets (
@@ -106,7 +109,13 @@ CREATE TABLE IF NOT EXISTS alarms (
     value REAL,
     ts INTEGER,
     cleared_at INTEGER,
-    ack INTEGER DEFAULT 0
+    ack INTEGER DEFAULT 0,
+    ack_at INTEGER DEFAULT 0,
+    ack_by TEXT DEFAULT '',
+    priority INTEGER DEFAULT 2,
+    shelved_until INTEGER DEFAULT 0,
+    shelve_by TEXT DEFAULT '',
+    shelve_reason TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_alarms_active ON alarms(cleared_at);
 
