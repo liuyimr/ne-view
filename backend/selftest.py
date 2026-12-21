@@ -20,10 +20,11 @@ if _HERE not in sys.path:
 
 from app.drivers import create_driver
 from app.drivers.addr import normalize_siemens, parse_mitsubishi, parse_modbus, parse_siemens
+from app.drivers.simulator import parse_spec
 
 
 def check_addr() -> None:
-    print("[1/7] 地址解析")
+    print("[1/8] 地址解析")
     assert parse_modbus("40001") == (3, 0)
     assert parse_modbus("40100") == (3, 99)
     assert parse_modbus("30001") == (4, 0)
@@ -57,11 +58,19 @@ def check_addr() -> None:
     assert (dev, num, is_bit) == ("D100"[:1], "100", False)
     assert parse_mitsubishi("M100")[2] is True
     assert parse_mitsubishi("X1A")[1] == "1A"
+    assert parse_spec("sine(68,14,120)") == ("sine", [68.0, 14.0, 120.0])
+    for bad in ("40001", "unknown(1)", "random(a,b)"):
+        try:
+            parse_spec(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("无效模拟地址必须报错：" + bad)
     print("      地址解析全部通过")
 
 
 def check_modbus() -> None:
-    print("[2/7] Modbus TCP 真实通讯")
+    print("[2/8] Modbus TCP 真实通讯")
     from pymodbus.datastore import (ModbusDeviceContext, ModbusSequentialDataBlock,
                                     ModbusServerContext)
     from pymodbus.server import StartTcpServer
@@ -104,7 +113,7 @@ def check_modbus() -> None:
 
 
 def check_siemens() -> None:
-    print("[3/7] 西门子 S7 真实通讯（本机 S7 服务端）")
+    print("[3/8] 西门子 S7 真实通讯（本机 S7 服务端）")
     try:
         import snap7
         from snap7.type import SrvArea
@@ -174,7 +183,7 @@ def check_siemens() -> None:
 
 
 def check_omron() -> None:
-    print("[4/7] 欧姆龙 FINS 真实通讯（本机 FINS/TCP 服务端）")
+    print("[4/8] 欧姆龙 FINS 真实通讯（本机 FINS/TCP 服务端）")
     import socket
 
     mem = {0x82: bytearray(4096), 0xB0: bytearray(1024), 0xB1: bytearray(1024)}
@@ -283,7 +292,7 @@ def check_omron() -> None:
 
 def check_mitsubishi_cfg() -> None:
     """三菱 MC 3E 二进制帧端到端：本机假 PLC，验证批量合并、位读写、32 位字序。"""
-    print("[7/7] 三菱 MC 3E 帧真实通讯（本机 MC 二进制服务端）")
+    print("[7/8] 三菱 MC 3E 帧真实通讯（本机 MC 二进制服务端）")
     DEV_D, DEV_M = 0xA8, 0x90
     mem = {DEV_D: [0] * 2048, DEV_M: [0] * 2048}
     mem[DEV_D][100] = 1234                                  # D100
@@ -403,7 +412,7 @@ def check_mitsubishi_cfg() -> None:
 
 
 def check_opcua() -> None:
-    print("[6/7] OPC UA 真实通讯（本机 OPC UA 服务端）")
+    print("[5/8] OPC UA 真实通讯（本机 OPC UA 服务端）")
     from asyncua import ua
     from asyncua.sync import Server
 
@@ -454,12 +463,114 @@ def check_opcua() -> None:
     print("      OPC UA 读写链路正常")
 
 
+def check_mqtt() -> None:
+    """用纯标准库拉起最小 MQTT 3.1.1 Broker，验证订阅、JSON 取字段与发布写值。"""
+    print("[6/8] MQTT 真实通讯（本机最小 Broker）")
+    from app.drivers.mqtt import _topic_match, _varint
+
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    srv.settimeout(10)
+    port = srv.getsockname()[1]
+    received: list[tuple[str, bytes]] = []
+    published = threading.Event()
+    subscribed = threading.Event()
+    errors: list[Exception] = []
+
+    def exact(conn: socket.socket, size: int) -> bytes:
+        data = bytearray()
+        while len(data) < size:
+            chunk = conn.recv(size - len(data))
+            if not chunk:
+                raise ConnectionError("MQTT 客户端提前断开")
+            data.extend(chunk)
+        return bytes(data)
+
+    def packet(conn: socket.socket) -> tuple[int, bytes]:
+        head = exact(conn, 1)[0]
+        multiplier, length = 1, 0
+        while True:
+            byte = exact(conn, 1)[0]
+            length += (byte & 127) * multiplier
+            if not byte & 128:
+                break
+            multiplier *= 128
+        return head, exact(conn, length)
+
+    def publish(conn: socket.socket, topic: str, payload: bytes) -> None:
+        raw = topic.encode()
+        body = struct.pack(">H", len(raw)) + raw + payload
+        conn.sendall(bytes([0x30]) + _varint(len(body)) + body)
+
+    def serve() -> None:
+        try:
+            conn, _ = srv.accept()
+            conn.settimeout(10)
+            with conn:
+                while True:
+                    head, body = packet(conn)
+                    ptype = head & 0xF0
+                    if ptype == 0x10:               # CONNECT
+                        conn.sendall(b"\x20\x02\x00\x00")
+                    elif ptype == 0x80:             # SUBSCRIBE
+                        conn.sendall(b"\x90\x03" + body[:2] + b"\x00")
+                        publish(conn, "line/1/data", b'{"temp":42.5,"ok":true}')
+                        publish(conn, "line/1/count", b"123")
+                        subscribed.set()
+                    elif ptype == 0x30:             # PUBLISH（QoS 0）
+                        size = struct.unpack(">H", body[:2])[0]
+                        received.append((body[2:2 + size].decode(), body[2 + size:]))
+                        published.set()
+                    elif ptype == 0xC0:             # PINGREQ
+                        conn.sendall(b"\xd0\x00")
+                    elif ptype == 0xE0:             # DISCONNECT
+                        return
+        except (OSError, ConnectionError) as exc:
+            if not published.is_set():
+                errors.append(exc)
+
+    threading.Thread(target=serve, name="mqtt-selftest-broker", daemon=True).start()
+    driver = create_driver("mqtt", {"host": "127.0.0.1", "port": port,
+                                    "client_id": "ne-selftest", "topics": "#", "qos": 0})
+    try:
+        driver.connect()
+        assert subscribed.wait(3), "MQTT 未完成订阅"
+        tags = [
+            {"id": 1, "address": "line/1/data|json:temp", "data_type": "auto", "scale": 1, "offset": 0},
+            {"id": 2, "address": "line/1/count", "data_type": "int16", "scale": 1, "offset": 0},
+            {"id": 3, "address": "line/1/data|json:ok", "data_type": "bool", "scale": 1, "offset": 0},
+        ]
+        deadline = time.time() + 3
+        values = {}
+        while time.time() < deadline:
+            values = driver.read_tags(tags)
+            if len(values) == 3:
+                break
+            time.sleep(0.1)
+        print("      读出：", values)
+        assert abs(values.get(1, 0) - 42.5) < 1e-6, values
+        assert values.get(2) == 123 and values.get(3) is True, values
+        driver.write_tag(tags[1], 456)
+        assert published.wait(3), "MQTT 写值未发布到 Broker"
+        assert ("line/1/count", b"456") in received, received
+        assert _topic_match("line/+/count", "line/1/count")
+        assert _topic_match("line/#", "line/1/data")
+        assert not errors, errors
+        print("      MQTT 订阅、通配符、JSON 字段与发布写值正常")
+    finally:
+        driver.close()
+        srv.close()
+
+
 if __name__ == "__main__":
     check_addr()
     check_modbus()
     check_siemens()
     check_omron()
     check_opcua()
+    check_mqtt()
     check_mitsubishi_cfg()
     print("\n全部自检完成 ✅", flush=True)
     os._exit(0)

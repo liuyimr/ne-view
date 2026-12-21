@@ -16,7 +16,7 @@ import re
 import time
 from typing import Any
 
-from .base import BaseDriver
+from .base import BaseDriver, TagError
 
 _RE = re.compile(r"^\s*([a-zA-Z]+)\s*\((.*)\)\s*$")
 
@@ -25,14 +25,17 @@ WRITTEN: dict[int, Any] = {}
 
 
 def parse_spec(text: str) -> tuple[str, list[float]]:
+    """严格解析模拟表达式，禁止把 40001 等错地址静默当成随机数。"""
     m = _RE.match(str(text or ""))
     if not m:
-        return "random", [0.0, 100.0]
+        raise ValueError("模拟地址必须是 sine()/random()/bool()/count()/walk()/const() 表达式")
     kind = m.group(1).lower()
+    if kind not in ("sine", "random", "bool", "count", "walk", "const"):
+        raise ValueError(f"不支持的模拟函数 {kind}()；可用 sine/random/bool/count/walk/const")
     try:
         args = [float(x) for x in m.group(2).split(",") if x.strip() != ""]
-    except ValueError:
-        args = []
+    except ValueError as exc:
+        raise ValueError("模拟表达式参数必须是数字，例如 random(0,100)") from exc
     return kind, args
 
 
@@ -71,11 +74,14 @@ class SimulatorDriver(BaseDriver):
         out: dict[int, Any] = {}
         for tag in tags:
             key = tag["id"]
-            if key in self.overrides:            # 写过的点位直接回读写入值（工程值）
-                out[key] = self.overrides[key]
+            if key in self.overrides:            # 写入值已是工程值，回读时不能再次缩放
+                out[key] = self._norm(tag, self.overrides[key])
                 continue
             spec = tag.get("sim") or tag.get("address") or ""
-            kind, args = parse_spec(spec)
+            try:
+                kind, args = parse_spec(spec)
+            except ValueError as exc:
+                raise TagError(f"点位「{tag.get('name') or key}」模拟地址错误：{exc}") from exc
             if kind == "sine":
                 center = args[0] if len(args) > 0 else 50
                 amp = args[1] if len(args) > 1 else 10

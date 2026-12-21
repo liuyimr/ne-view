@@ -19,8 +19,13 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + pad)
 
 
-def make_token(username: str, role: str = "admin", ttl: int | None = None) -> str:
-    payload = {"u": username, "r": role, "exp": int(time.time()) + int(ttl or TOKEN_TTL)}
+def make_token(user: dict, ttl: int | None = None) -> str:
+    """带用户 ID / 凭据版本的签名令牌；删除账号、改密或改角色后可立即失效。"""
+    payload = {
+        "u": user["username"], "r": user.get("role", "operator"),
+        "uid": int(user.get("id") or 0), "v": int(user.get("token_version") or 0),
+        "exp": int(time.time()) + int(ttl or TOKEN_TTL),
+    }
     body = _b64(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(SECRET, body.encode(), hashlib.sha256).digest()
     return f"{body}.{_b64(sig)}"

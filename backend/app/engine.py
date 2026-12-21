@@ -414,9 +414,11 @@ class Runtime:
 
     # ---------------------------------------------------------- 快照
     def snapshot(self) -> dict:
+        layout_version = int(db.get_setting("layout_version", "0") or 0)
         with self.lock:
             return {
                 "ts": int(time.time() * 1000),
+                "layout_version": layout_version,
                 "values": self.values.copy(),
                 "devices": {k: dict(v) for k, v in self.devices.items()},
                 "alarms": {k: dict(v) for k, v in self.alarms.items()},

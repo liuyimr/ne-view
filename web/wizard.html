@@ -105,7 +105,7 @@
         <div class="wg-side grow">
           <div class="wg-prev-hd">
             <h3>绑定预览</h3>
-            <span v-if="stats" class="wg-badge">{{ stats.bound }} / {{ stats.widgets }} 个组件已绑定 · 用到 {{ stats.tags_used }} 个点位</span>
+            <span v-if="stats" class="wg-badge">{{ stats.auto_bound }} / {{ stats.auto }} 个自动组件已绑定 · {{ stats.manual }} 个待手绑 · {{ stats.no_binding }} 个无需绑点</span>
           </div>
           <p class="wg-sub" v-if="form.template_id === 'blank'">空白大屏不需要绑定，直接下一步。</p>
           <ul v-else class="wg-bind">
@@ -115,6 +115,8 @@
               <span v-if="w.bound.length" class="wg-tags">
                 <i v-for="t in w.bound" :key="t.id">{{ t.name }}<em v-if="t.unit"> / {{ t.unit }}</em></i>
               </span>
+              <span v-else-if="w.binding === 'none'">无需绑点</span>
+              <span v-else-if="w.binding === 'manual'" class="wg-miss">待手动绑定</span>
               <span v-else class="wg-miss">未匹配{{ w.missing ? '（缺 ' + w.missing + ' 个）' : '' }}</span>
             </li>
           </ul>
@@ -143,7 +145,7 @@
       </div>
       <div class="wg-sum">
         <div><b>{{ form.template_id === 'blank' ? 0 : previewWidgets.length }}</b><small>组件</small></div>
-        <div><b>{{ stats ? stats.bound : 0 }}</b><small>已绑定点位</small></div>
+        <div><b>{{ stats ? stats.auto_bound : 0 }}</b><small>自动绑定组件</small></div>
         <div><b>{{ picked.length || devices.length }}</b><small>数据源设备</small></div>
       </div>
       <ul class="wg-warn" v-if="warnings.length"><li v-for="(m, i) in warnings" :key="i">{{ m }}</li></ul>

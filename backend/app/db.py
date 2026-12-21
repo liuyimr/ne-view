@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     salt TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'admin',
+    token_version INTEGER NOT NULL DEFAULT 0,
+    last_login INTEGER,
     created_at INTEGER
 );
 

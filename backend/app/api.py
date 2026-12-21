@@ -16,14 +16,15 @@ from pydantic import BaseModel, Field
 
 from . import calc, db, engine, events, notify, tagio, templates, wizard
 from . import scripts as scripting
-from .config import DB_PATH, TOKEN_TTL
+from .config import DATA_DIR, DB_PATH, TOKEN_TTL
 from .drivers import DriverError, TYPE_OPTIONS, TagError, create_driver, driver_meta
 from .drivers.addr import normalize_siemens
+from .drivers.simulator import parse_spec as parse_simulator_spec
 from .security import make_token, verify_token
 
 router = APIRouter(prefix="/api")
 START_TS = time.time()
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 # 角色：管理员（全部 + 用户管理）、工程师（配置 + 调试 + 写值）、操作员（只看 + 写值）
 ROLE_NAMES = {"admin": "管理员", "engineer": "工程师", "operator": "操作员"}
@@ -44,16 +45,53 @@ def _norm_address(device_id: int, address: str) -> str:
     return str(address or "").strip()
 
 
+def _validate_device_address(device_id: int, address: str) -> None:
+    """保存时拦截明确无效的地址，避免模拟器把 Modbus 地址静默降级成随机数。"""
+    dev = db.one("SELECT driver FROM devices WHERE id=?", (device_id,))
+    if dev and dev.get("driver") == "simulator":
+        try:
+            parse_simulator_spec(address)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"模拟地址无效：{exc}") from exc
+
+
+def _checked_address(device_id: int, address: str) -> str:
+    value = _norm_address(device_id, address)
+    _validate_device_address(device_id, value)
+    return value
+
+
 # ------------------------------------------------------------------ 鉴权
+def _user_from_token(raw: str | None) -> dict | None:
+    """校验签名后再次核对用户与凭据版本，删除账号/改密/改角色会立即撤销旧令牌。"""
+    payload = verify_token(raw)
+    if not payload:
+        return None
+    try:
+        uid = int(payload.get("uid") or 0)
+    except (TypeError, ValueError):
+        return None
+    if uid <= 0:
+        return None
+    row = db.one("SELECT id, username, role, token_version FROM users WHERE id=?", (uid,))
+    if not row:
+        return None
+    if (row["username"] != payload.get("u") or row["role"] != payload.get("r")
+            or int(row.get("token_version") or 0) != int(payload.get("v") or 0)):
+        return None
+    payload["r"] = row["role"]
+    return payload
+
+
 def current_user(authorization: str | None = Header(default=None),
                  token: str | None = Query(default=None)) -> dict:
     raw = None
     if authorization and authorization.lower().startswith("bearer "):
         raw = authorization[7:].strip()
     raw = raw or token
-    payload = verify_token(raw)
+    payload = _user_from_token(raw)
     if not payload:
-        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+        raise HTTPException(status_code=401, detail="登录已过期或账号凭据已变更，请重新登录")
     return payload
 
 
@@ -81,7 +119,7 @@ def optional_user(authorization: str | None = Header(default=None),
     if authorization and authorization.lower().startswith("bearer "):
         raw = authorization[7:].strip()
     raw = raw or token
-    return verify_token(raw) or None
+    return _user_from_token(raw)
 
 
 def _screen_roles(row: dict) -> list[str]:
@@ -343,6 +381,17 @@ def _client_ip(request: Request | None) -> str:
         return ""
 
 
+def _bump_layout() -> int:
+    """画面配置版本 +1；大屏通过 WebSocket 快照发现变化后自动重新加载。"""
+    try:
+        current = int(db.get_setting("layout_version", "0") or 0)
+    except (TypeError, ValueError):
+        current = 0
+    version = current + 1
+    db.set_setting("layout_version", str(version))
+    return version
+
+
 def _refresh_runtime(device_id: int) -> None:
     try:
         engine.runtime.reload_device(device_id)
@@ -362,13 +411,16 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     days = max(0, min(int(body.days or 0), 365))
     ttl = days * 86400 if days else TOKEN_TTL
+    now = int(time.time())
+    db.execute("UPDATE users SET last_login=? WHERE id=?", (now, user["id"]))
     db.oplog(kind="login", username=user["username"], ok=True,
              message=f"登录成功（有效期 {ttl // 3600} 小时）", ip=_client_ip(request))
     return {
-        "token": make_token(user["username"], user["role"], ttl=ttl),
+        "token": make_token(user, ttl=ttl),
         "username": user["username"],
         "role": user["role"],
         "expires_in": ttl,
+        "default_password": user["username"] == "admin" and body.password == "admin123",
     }
 
 
@@ -385,8 +437,9 @@ def change_password(body: PasswordIn, user: dict = Depends(current_user)):
     if not row or not db.verify_password(body.old_password, row["password_hash"], row["salt"]):
         raise HTTPException(status_code=400, detail="原密码不正确")
     pw, salt = db.hash_password(body.new_password)
-    db.execute("UPDATE users SET password_hash=?, salt=? WHERE id=?", (pw, salt, row["id"]))
-    return {"ok": True}
+    db.execute("UPDATE users SET password_hash=?, salt=?, token_version=token_version+1 WHERE id=?",
+               (pw, salt, row["id"]))
+    return {"ok": True, "relogin": True}
 
 
 # ------------------------------------------------------------------ 账号与角色
@@ -396,7 +449,7 @@ def _user_count_admins() -> int:
 
 @router.get("/users")
 def list_users(user: dict = Depends(require_admin)):
-    rows = db.query("SELECT id, username, role, created_at FROM users ORDER BY id")
+    rows = db.query("SELECT id, username, role, created_at, last_login FROM users ORDER BY id")
     for row in rows:
         row["role_name"] = ROLE_NAMES.get(row["role"], row["role"])
         row["is_self"] = row["username"] == user["u"]
@@ -435,21 +488,27 @@ def update_user(user_id: int, body: UserEditIn, user: dict = Depends(require_adm
     row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
     if not row:
         raise HTTPException(status_code=404, detail="账号不存在")
+    revoked = False
     if body.role:
         if body.role not in ROLE_KEYS:
             raise HTTPException(status_code=400, detail="角色不存在")
         if row["role"] == "admin" and body.role != "admin" and _user_count_admins() <= 1:
             raise HTTPException(status_code=400, detail="至少要保留一个管理员")
-        db.execute("UPDATE users SET role=? WHERE id=?", (body.role, user_id))
-        db.oplog(kind="user", username=user["u"], ok=True,
-                 message=f"账号 {row['username']} 角色改为 {ROLE_NAMES[body.role]}")
+        if body.role != row["role"]:
+            db.execute("UPDATE users SET role=?, token_version=token_version+1 WHERE id=?",
+                       (body.role, user_id))
+            revoked = True
+            db.oplog(kind="user", username=user["u"], ok=True,
+                     message=f"账号 {row['username']} 角色改为 {ROLE_NAMES[body.role]}")
     if body.password:
         if len(body.password) < 6:
             raise HTTPException(status_code=400, detail="密码至少 6 位")
         pw, salt = db.hash_password(body.password)
-        db.execute("UPDATE users SET password_hash=?, salt=? WHERE id=?", (pw, salt, user_id))
+        db.execute("UPDATE users SET password_hash=?, salt=?, token_version=token_version+1 WHERE id=?",
+                   (pw, salt, user_id))
+        revoked = True
         db.oplog(kind="user", username=user["u"], ok=True, message=f"重置账号 {row['username']} 的密码")
-    return {"ok": True}
+    return {"ok": True, "revoked": revoked}
 
 
 @router.delete("/users/{user_id}")
@@ -607,7 +666,7 @@ def create_tag(body: TagIn, user: dict = Depends(require_config)):
             raise HTTPException(status_code=400, detail="请选择所属设备")
         payload["kind"] = "device"
         payload["expr"] = ""
-        payload["address"] = _norm_address(device_id, payload["address"])
+        payload["address"] = _checked_address(device_id, payload["address"])
     payload["write_roles"] = _clean_roles(payload.get("write_roles"))
     cols = ", ".join(["device_id"] + TAG_COLUMNS)
     marks = ", ".join(["?"] * (len(TAG_COLUMNS) + 1))
@@ -633,7 +692,7 @@ def update_tag(tag_id: int, body: TagIn, user: dict = Depends(require_config)):
             raise HTTPException(status_code=400, detail="请选择所属设备")
         payload["kind"] = "device"
         payload["expr"] = ""
-        payload["address"] = _norm_address(device_id, payload["address"])
+        payload["address"] = _checked_address(device_id, payload["address"])
     payload["write_roles"] = _clean_roles(payload.get("write_roles"))
     sets = ", ".join(f"{c}=?" for c in ["device_id"] + TAG_COLUMNS)
     values = [device_id] + [int(payload[c]) if isinstance(payload[c], bool) else payload[c] for c in TAG_COLUMNS]
@@ -723,7 +782,7 @@ def import_tags(body: CsvIn, user: dict = Depends(require_config)):
     try:
         result = tagio.apply_csv(
             body.csv, body.device_id, mode=(body.mode or "append"),
-            normalize_address=_norm_address, dry_run=bool(body.dry_run),
+            normalize_address=_checked_address, dry_run=bool(body.dry_run),
         )
     except Exception as exc:            # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"导入失败：{exc}") from None
@@ -796,7 +855,8 @@ def apply_tag_template(tid: str, body: TagTemplateApplyIn, user: dict = Depends(
     if not device_id:
         raise HTTPException(status_code=400, detail="请选择要导入到哪台设备，或填写新设备名称")
     try:
-        res = tagio.apply_template(payload, int(device_id), body.name_prefix, body.address_from, body.address_to)
+        res = tagio.apply_template(payload, int(device_id), body.name_prefix, body.address_from,
+                                   body.address_to, normalize_address=_checked_address)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     engine.runtime.after_tags_change(int(device_id))
@@ -820,7 +880,11 @@ def batch_tags(body: BatchTagsIn, user: dict = Depends(require_config)):
             errors.append(f"第 {line_no} 行：至少需要「名称, 地址」")
             continue
         name, address = parts[0], parts[1]
-        address = _norm_address(body.device_id, address)
+        try:
+            address = _checked_address(body.device_id, address)
+        except HTTPException as exc:
+            errors.append(f"第 {line_no} 行：{exc.detail}")
+            continue
         data_type = parts[2] if len(parts) > 2 and parts[2] else "auto"
         unit = parts[3] if len(parts) > 3 else ""
         try:
@@ -1141,6 +1205,7 @@ def create_screen(body: ScreenIn, user: dict = Depends(require_config)):
          json.dumps(body.options or {"cols": 12, "rows": 8}, ensure_ascii=False),
          int(max_sort) + 1, _clean_roles(body.allowed_roles or "")),
     )
+    _bump_layout()
     return {"id": sid}
 
 
@@ -1151,6 +1216,7 @@ def delete_screen(screen_id: int, user: dict = Depends(require_config)):
         raise HTTPException(status_code=400, detail="至少要保留一个屏幕")
     db.execute("DELETE FROM widgets WHERE screen_id=?", (screen_id,))
     db.execute("DELETE FROM screens WHERE id=?", (screen_id,))
+    _bump_layout()
     return {"ok": True}
 
 
@@ -1178,6 +1244,7 @@ def duplicate_screen(screen_id: int, user: dict = Depends(require_config)):
              w.get("px_h") or 0, w.get("z") or 0, w.get("locked") or 0, w.get("hidden") or 0,
              w.get("group_id") or "", w.get("sort") or 0),
         )
+    _bump_layout()
     return {"id": sid}
 
 
@@ -1246,6 +1313,12 @@ def save_layout(body: LayoutIn, user: dict = Depends(require_config)):
     return {"ok": True}
 
 
+@router.post("/layout/publish")
+def publish_layout(user: dict = Depends(require_config)):
+    """编辑器整屏保存完成后只发布一次，避免大屏在逐组件保存时反复刷新。"""
+    return {"ok": True, "layout_version": _bump_layout()}
+
+
 # ------------------------------------------------------------------ 运行数据
 @router.get("/monitor/bootstrap")
 def bootstrap(screen_id: int = 1, user: dict | None = Depends(optional_user)):
@@ -1265,6 +1338,7 @@ def bootstrap(screen_id: int = 1, user: dict | None = Depends(optional_user)):
         "devices": devices,
         "tags": tags,
         "settings": settings,
+        "layout_version": int(settings.get("layout_version") or 0),
         "values": snap["values"],
         "device_state": snap["devices"],
         "alarms": sorted(snap["alarms"].values(),
@@ -1509,13 +1583,14 @@ def list_oplogs(limit: int = 50, offset: int = 0, kind: str = "", username: str 
 
 @router.get("/oplogs/export.csv")
 def export_oplogs(kind: str = "", username: str = "", q: str = "", start: int = 0,
-                  end: int = 0, ok: str = "", user: dict = Depends(current_user)):
+                  end: int = 0, ok: str = "", user: dict = Depends(require_config)):
     cond, args = _oplog_filter(kind, username, q, start, end, ok)
     rows = db.query(f"SELECT * FROM oplogs WHERE {cond} ORDER BY ts DESC, id DESC LIMIT 20000", args)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["时间", "类型", "用户", "点位", "设备", "写入值", "结果", "说明", "来源IP"])
-    kind_cn = {"write": "写值", "login": "登录", "config": "配置", "alarm": "报警", "user": "账号"}
+    kind_cn = {"write": "写值", "login": "登录", "config": "配置", "alarm": "报警",
+               "user": "账号", "hold": "点动", "script": "脚本"}
     for r in rows:
         writer.writerow([
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"] or 0)),
@@ -1564,7 +1639,7 @@ def test_notify(body: NotifyTestIn, user: dict = Depends(require_config)):
 
 
 @router.get("/notify/log")
-def notify_log(limit: int = 30, user: dict = Depends(current_user)):
+def notify_log(limit: int = 30, user: dict = Depends(require_config)):
     rows = db.query("SELECT * FROM notify_log ORDER BY id DESC LIMIT ?",
                     (max(1, min(int(limit or 30), 200)),))
     for r in rows:
@@ -1695,6 +1770,7 @@ def screen_from_template(body: TemplateIn, user: dict = Depends(require_config))
         )
     db.oplog(kind="config", username=user["u"], ok=True,
              message=f"按模板「{tpl['name']}」新建屏幕 {sid}（绑定 {bound}/{total} 个组件）")
+    _bump_layout()
     return {"id": sid, "bound": bound, "total": total}
 
 
@@ -1710,8 +1786,10 @@ def wizard_preview(body: WizardIn, user: dict = Depends(require_config)):
 @router.post("/wizard/create")
 def wizard_create(body: WizardIn, user: dict = Depends(require_config)):
     try:
-        return wizard.create_from_template(body.template_id, body.device_ids or None,
-                                           body.name, body.title, body.subtitle, user["u"])
+        result = wizard.create_from_template(body.template_id, body.device_ids or None,
+                                             body.name, body.title, body.subtitle, user["u"])
+        _bump_layout()
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1725,7 +1803,9 @@ def screen_from_spec(body: SpecIn, user: dict = Depends(require_config)):
             bound = sum(1 for w in data["widgets"] if w["tag_ids"])
             return {"ok": True, "dry_run": True, "screen": data["screen"],
                     "widgets": len(data["widgets"]), "bound": bound, "warnings": data["warnings"]}
-        return wizard.create_from_spec(body.spec, user["u"], body.device_ids or None)
+        result = wizard.create_from_spec(body.spec, user["u"], body.device_ids or None)
+        _bump_layout()
+        return result
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1883,61 +1963,299 @@ def system_info():
     }
 
 
-@router.get("/backup")
-def backup(user: dict = Depends(require_config)):
+def _backup_payload() -> dict:
+    """完整可迁移配置；历史、报警、日志和用户凭据不打包。"""
+    screens = []
+    for r in db.query("SELECT * FROM screens ORDER BY sort, id"):
+        try:
+            options = json.loads(r.get("options") or "{}")
+        except json.JSONDecodeError:
+            options = {}
+        screens.append({"id": r["id"], "name": r["name"], "title": r["title"],
+                        "subtitle": r.get("subtitle") or "", "options": options,
+                        "sort": r.get("sort") or 0, "allowed_roles": r.get("allowed_roles") or ""})
+    templates_out = []
+    for r in db.query("SELECT * FROM tag_templates ORDER BY id"):
+        try:
+            payload = json.loads(r.get("payload") or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        templates_out.append({"id": r["id"], "name": r["name"], "kind": r.get("kind") or "tags",
+                              "note": r.get("note") or "", "payload": payload,
+                              "created_at": r.get("created_at") or 0})
+    script_cols = ("id", "name", "description", "trigger", "interval_sec", "tag_id", "edge",
+                   "code", "enabled", "sort", "created_at")
+    scripts_out = [{k: r.get(k) for k in script_cols}
+                   for r in db.query("SELECT * FROM scripts ORDER BY sort, id")]
     return {
-        "version": 1,
+        "format": "ne-view-config", "version": 2, "app_version": APP_VERSION,
         "created_at": int(time.time()),
         "devices": [_device_out(r) for r in db.query("SELECT * FROM devices ORDER BY id")],
         "tags": [_tag_out(r) for r in db.query("SELECT * FROM tags ORDER BY device_id, sort, id")],
+        "screens": screens,
         "widgets": [_widget_out(r) for r in db.query("SELECT * FROM widgets ORDER BY id")],
-        "screen": _screen_payload(1),
         "settings": {r["key"]: r["value"] for r in db.query("SELECT * FROM settings")},
+        "scripts": scripts_out,
+        "tag_templates": templates_out,
+        "notes": "包含设备连接与推送配置，可能含密码/Webhook，请妥善保管；不含用户、历史、报警与日志。",
     }
+
+
+@router.get("/backup")
+def backup(user: dict = Depends(require_config)):
+    return _backup_payload()
+
+
+def _int_id(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"无效 ID：{value}") from exc
+
+
+def _json_dict(value: Any) -> dict:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value or "{}")
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def _remap_widget_options(options: dict, tag_map: dict[int, int], screen_map: dict[int, int],
+                          widget_map: dict[int, int], script_map: dict[int, int],
+                          warnings: list[str]) -> dict:
+    """迁移槽位与事件链里的点位/屏幕/组件/脚本引用，失效引用宁可留空也不错写。"""
+    opts = json.loads(json.dumps(options or {}, ensure_ascii=False))
+    slots = opts.get("slots")
+    if isinstance(slots, dict):
+        for key, value in list(slots.items()):
+            if value in (None, ""):
+                continue
+            new_id = tag_map.get(_int_id(value))
+            if new_id:
+                slots[key] = str(new_id)
+            else:
+                slots[key] = ""
+                warnings.append(f"设备面板槽位 {key} 的原点位不存在，已留空")
+    events = opts.get("events")
+    if isinstance(events, dict):
+        for event_name, actions in list(events.items()):
+            if not isinstance(actions, list):
+                continue
+            cleaned = []
+            for action in actions:
+                if not isinstance(action, dict):
+                    continue
+                act = action.get("act")
+                field, mapping = "", {}
+                if act in ("write", "pulse", "hold", "release"):
+                    field, mapping = "tag", tag_map
+                elif act == "nav":
+                    field, mapping = "screen", screen_map
+                elif act in ("show", "hide"):
+                    field, mapping = "widget", widget_map
+                elif act == "script":
+                    field, mapping = "id", script_map
+                if field:
+                    new_id = mapping.get(_int_id(action.get(field)))
+                    if not new_id:
+                        warnings.append(f"事件 {event_name}/{act} 的目标不存在，已移除该动作")
+                        continue
+                    action[field] = new_id
+                cleaned.append(action)
+            events[event_name] = cleaned
+    return opts
+
+
+def _restore_transaction(body: dict) -> tuple[dict, list[str]]:
+    """在一个 SQLite 事务里替换全部配置，任何一步失败都整体回滚。"""
+    warnings: list[str] = []
+    conn = db.conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for table in ("widgets", "screens", "tags", "devices", "scripts", "tag_templates", "settings"):
+            conn.execute(f"DELETE FROM {table}")
+
+        device_map: dict[int, int] = {}
+        for dev in body.get("devices") or []:
+            old_id = _int_id(dev.get("id"))
+            cur = conn.execute(
+                "INSERT INTO devices(name,driver,config,poll_interval,enabled,created_at) VALUES(?,?,?,?,?,?)",
+                (dev.get("name"), dev.get("driver"),
+                 json.dumps(_json_dict(dev.get("config")), ensure_ascii=False),
+                 float(dev.get("poll_interval") or 1.0), int(bool(dev.get("enabled", True))),
+                 int(dev.get("created_at") or time.time())),
+            )
+            device_map[old_id] = int(cur.lastrowid)
+
+        tag_defaults = {
+            "name": "", "address": "", "kind": "device", "expr": "", "data_type": "auto",
+            "word_order": "auto", "scale": 1, "offset": 0, "decimals": 2, "unit": "",
+            "length": 0, "writable": 0, "write_roles": "", "record": 1, "sim": "",
+            "alarm_enabled": 1, "alarm_hihi": None, "alarm_high": None, "alarm_low": None,
+            "alarm_lolo": None, "alarm_delay": 0, "alarm_deadband": 0, "sort": 0,
+        }
+        tag_map: dict[int, int] = {}
+        for tag in body.get("tags") or []:
+            old_id = _int_id(tag.get("id"))
+            kind = str(tag.get("kind") or "device")
+            old_device = _int_id(tag.get("device_id"))
+            new_device = 0 if kind == "virtual" or old_device == 0 else device_map.get(old_device)
+            if new_device is None:
+                warnings.append(f"点位 {tag.get('name') or old_id} 的所属设备不存在，已跳过")
+                continue
+            values = []
+            for col in TAG_COLUMNS:
+                value = tag.get(col, tag_defaults[col])
+                if value is None and tag_defaults[col] is not None:
+                    value = tag_defaults[col]
+                if col == "write_roles":
+                    value = _clean_roles(value)
+                if col == "kind" and new_device == 0:
+                    value = "virtual"
+                values.append(int(value) if isinstance(value, bool) else value)
+            marks = ",".join(["?"] * (len(TAG_COLUMNS) + 1))
+            cur = conn.execute(f"INSERT INTO tags(device_id,{','.join(TAG_COLUMNS)}) VALUES({marks})",
+                               [new_device] + values)
+            tag_map[old_id] = int(cur.lastrowid)
+
+        raw_screens = body.get("screens")
+        if not isinstance(raw_screens, list) or not raw_screens:
+            legacy = body.get("screen")
+            raw_screens = [legacy] if isinstance(legacy, dict) else []
+        if not raw_screens:
+            raw_screens = [{"id": 1, "name": "主监控屏", "title": "NE 工业数据大屏", "options": {}}]
+        screen_map: dict[int, int] = {}
+        for index, screen in enumerate(raw_screens):
+            old_id = _int_id(screen.get("id")) or index + 1
+            cur = conn.execute(
+                "INSERT INTO screens(name,title,subtitle,options,sort,allowed_roles) VALUES(?,?,?,?,?,?)",
+                (screen.get("name") or f"第 {index + 1} 屏", screen.get("title") or "NE 工业数据大屏",
+                 screen.get("subtitle") or "", json.dumps(_json_dict(screen.get("options")), ensure_ascii=False),
+                 int(screen.get("sort") or index + 1), _clean_roles(screen.get("allowed_roles"))),
+            )
+            screen_map[old_id] = int(cur.lastrowid)
+
+        script_map: dict[int, int] = {}
+        for script in body.get("scripts") or []:
+            old_id = _int_id(script.get("id"))
+            old_tag = _int_id(script.get("tag_id"))
+            new_tag = tag_map.get(old_tag) if old_tag else None
+            if old_tag and not new_tag:
+                warnings.append(f"脚本 {script.get('name') or old_id} 的触发点位不存在，已停用")
+            cur = conn.execute(
+                "INSERT INTO scripts(name,description,trigger,interval_sec,tag_id,edge,code,enabled,sort,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (script.get("name") or "未命名脚本", script.get("description") or "",
+                 script.get("trigger") or "timer", int(script.get("interval_sec") or 60), new_tag,
+                 script.get("edge") or "any", script.get("code") or "",
+                 int(bool(script.get("enabled", True))) if new_tag or not old_tag else 0,
+                 int(script.get("sort") or 0), int(script.get("created_at") or time.time())),
+            )
+            script_map[old_id] = int(cur.lastrowid)
+
+        for tpl in body.get("tag_templates") or []:
+            conn.execute(
+                "INSERT INTO tag_templates(name,kind,note,payload,created_at) VALUES(?,?,?,?,?)",
+                (tpl.get("name") or "未命名模板", tpl.get("kind") or "tags", tpl.get("note") or "",
+                 json.dumps(_json_dict(tpl.get("payload")), ensure_ascii=False),
+                 int(tpl.get("created_at") or time.time())),
+            )
+
+        widget_map: dict[int, int] = {}
+        pending_options: list[tuple[int, dict]] = []
+        for widget in body.get("widgets") or []:
+            old_id = _int_id(widget.get("id"))
+            old_screen = _int_id(widget.get("screen_id")) or 1
+            new_screen = screen_map.get(old_screen)
+            if not new_screen:
+                new_screen = next(iter(screen_map.values()))
+            old_tags = widget.get("tags") or []
+            if not isinstance(old_tags, list):
+                old_tags = []
+            new_tags = [tag_map[t] for t in (_int_id(x) for x in old_tags) if t in tag_map]
+            cur = conn.execute(
+                "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
+                "px_x,px_y,px_w,px_h,z,locked,hidden,group_id,sort)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (new_screen, widget.get("type") or "kpi", widget.get("title") or "",
+                 widget.get("subtitle") or "", json.dumps(new_tags), "{}", widget.get("x") or 0,
+                 widget.get("y") or 0, widget.get("w") or 3, widget.get("h") or 2,
+                 int(widget.get("px_x") or 0), int(widget.get("px_y") or 0),
+                 int(widget.get("px_w") or 0), int(widget.get("px_h") or 0),
+                 int(widget.get("z") or 0), int(bool(widget.get("locked"))),
+                 int(bool(widget.get("hidden"))), widget.get("group_id") or "",
+                 int(widget.get("sort") or 0)),
+            )
+            new_id = int(cur.lastrowid)
+            widget_map[old_id] = new_id
+            pending_options.append((new_id, _json_dict(widget.get("options"))))
+        for new_id, options in pending_options:
+            mapped = _remap_widget_options(options, tag_map, screen_map, widget_map, script_map, warnings)
+            conn.execute("UPDATE widgets SET options=? WHERE id=?",
+                         (json.dumps(mapped, ensure_ascii=False), new_id))
+
+        settings = body.get("settings") if isinstance(body.get("settings"), dict) else {}
+        for key, value in settings.items():
+            if key == "layout_version":
+                continue
+            conn.execute("INSERT INTO settings(key,value) VALUES(?,?)", (str(key), str(value)))
+        for key, value in db.DEFAULT_SETTINGS.items():
+            conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
+        conn.commit()
+        counts = {name: int(conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
+                  for name in ("devices", "tags", "screens", "widgets", "scripts", "tag_templates", "settings")}
+        return counts, warnings
+    except Exception:
+        conn.rollback()
+        raise
 
 
 @router.post("/restore")
 def restore(body: dict, user: dict = Depends(require_config)):
-    """整包恢复配置（不含历史与报警记录）。"""
-    if not body.get("devices"):
-        raise HTTPException(status_code=400, detail="配置文件格式不正确")
-    db.execute("DELETE FROM widgets")
-    db.execute("DELETE FROM tags")
-    db.execute("DELETE FROM devices")
+    """完整恢复设备、点位、全部大屏、脚本和模板；先自动备份，失败不破坏原库。"""
+    if not isinstance(body, dict) or not isinstance(body.get("devices"), list):
+        raise HTTPException(status_code=400, detail="配置文件格式不正确：devices 必须是数组")
+    if body.get("widgets") is not None and not isinstance(body.get("widgets"), list):
+        raise HTTPException(status_code=400, detail="配置文件格式不正确：widgets 必须是数组")
+
+    backup_dir = DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        previous_layout = int(db.get_setting("layout_version", "0") or 0)
+    except (TypeError, ValueError):
+        previous_layout = 0
+    pre_name = f"pre-restore-{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.json"
+    (backup_dir / pre_name).write_text(
+        json.dumps(_backup_payload(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    scripting.manager.stop()
     engine.runtime.stop()
-    id_map: dict[int, int] = {}
-    for dev in body.get("devices", []):
-        new_id = db.execute(
-            "INSERT INTO devices(name,driver,config,poll_interval,enabled,created_at) VALUES(?,?,?,?,?,?)",
-            (dev.get("name"), dev.get("driver"), json.dumps(dev.get("config") or {}, ensure_ascii=False),
-             dev.get("poll_interval", 1.0), int(dev.get("enabled", True)), int(time.time())),
-        )
-        id_map[dev.get("id")] = new_id
-    tag_map: dict[int, int] = {}
-    for tag in body.get("tags", []):
-        new_dev = id_map.get(tag.get("device_id"))
-        if not new_dev:
-            continue
-        new_id = db.execute(
-            f"INSERT INTO tags(device_id,{','.join(TAG_COLUMNS)}) VALUES({','.join(['?'] * (len(TAG_COLUMNS) + 1))})",
-            [new_dev] + [(_clean_roles(tag.get(c)) if c == "write_roles" else tag.get(c))
-                         for c in TAG_COLUMNS],
-        )
-        tag_map[tag.get("id")] = new_id
-    for widget in body.get("widgets", []):
-        db.execute(
-            "INSERT INTO widgets(screen_id,type,title,subtitle,tags,options,x,y,w,h,"
-            "px_x,px_y,px_w,px_h,z,locked,hidden,group_id,sort)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (widget.get("screen_id", 1), widget.get("type"), widget.get("title", ""),
-             widget.get("subtitle", ""), json.dumps([tag_map.get(t, t) for t in widget.get("tags") or []]),
-             json.dumps(widget.get("options") or {}, ensure_ascii=False), widget.get("x", 0),
-             widget.get("y", 0), widget.get("w", 3), widget.get("h", 2),
-             int(widget.get("px_x") or 0), int(widget.get("px_y") or 0),
-             int(widget.get("px_w") or 0), int(widget.get("px_h") or 0),
-             int(widget.get("z") or 0), int(bool(widget.get("locked"))), int(bool(widget.get("hidden"))),
-             widget.get("group_id") or "", widget.get("sort", 0)),
-        )
-    engine.runtime.started = False
-    engine.runtime.start()
-    return {"ok": True}
+    try:
+        counts, warnings = _restore_transaction(body)
+        with engine.runtime.lock:
+            engine.runtime.values.clear()
+            engine.runtime.devices.clear()
+            engine.runtime.stats.clear()
+            engine.runtime.alarms.clear()
+    except Exception as exc:              # noqa: BLE001 - 已整体回滚，向配置员返回明确原因
+        raise HTTPException(status_code=400, detail=f"导入失败，原配置未改动：{exc}") from exc
+    finally:
+        try:
+            engine.runtime.record_interval = max(1.0, float(db.get_setting("record_interval", "5") or 5))
+            engine.runtime.reload_calc()
+            for dev in db.query("SELECT id FROM devices ORDER BY id"):
+                engine.runtime.reload_device(int(dev["id"]))
+            scripting.manager.start()
+        except Exception:               # noqa: BLE001
+            pass
+    version = previous_layout + 1
+    db.set_setting("layout_version", str(version))
+    db.oplog(kind="config", username=user.get("u", ""), ok=True,
+             message=f"完整恢复配置：{counts.get('screens', 0)} 屏 / {counts.get('tags', 0)} 点位")
+    return {"ok": True, "counts": counts, "warnings": warnings[:100],
+            "pre_restore_backup": pre_name, "layout_version": version}

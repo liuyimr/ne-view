@@ -251,6 +251,10 @@ def check(src: Any) -> dict:
     params: list[str] = []
     collect_refs(ast, tags, devices, params)
     dedup = lambda xs: list(dict.fromkeys(xs))       # noqa: E731
+    if params:
+        return {"ok": False,
+                "error": "param() 是随大屏页面变化的参数，不能用于全局计算点位；请改用 tag() 引用固定点位",
+                "refs": dedup(tags), "online": dedup(devices), "params": dedup(params)}
     return {"ok": True, "error": "", "refs": dedup(tags),
             "online": dedup(devices), "params": dedup(params)}
 

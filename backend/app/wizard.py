@@ -56,12 +56,13 @@ def _widget_preview(w: dict, tags: list[dict], dev_names: dict[int, str]) -> dic
     bound = [_tag_brief(by_id[i], dev_names) for i in ids if i in by_id]
     hints = w.get("hints") or []
     missing = max(0, len(hints) - len(bound)) if hints else 0
+    binding = "auto" if hints else ("manual" if w["type"] in ("control", "button", "faceplate") else "none")
     return {
         "type": w["type"], "title": w.get("title", ""), "subtitle": w.get("subtitle", ""),
         "px_x": w.get("px_x", 0), "px_y": w.get("px_y", 0),
         "px_w": w.get("px_w", 300), "px_h": w.get("px_h", 160),
         "options": w.get("options") or {},
-        "bound": bound, "missing": missing,
+        "bound": bound, "missing": missing, "binding": binding,
     }
 
 
@@ -73,12 +74,16 @@ def preview(template_id: str, device_ids: list[int] | None = None) -> dict:
     dev_names = _devices()
     widgets = [_widget_preview(w, tags, dev_names) for w in tpl["widgets"]]
     bound = sum(1 for w in widgets if w["bound"])
+    auto = sum(1 for w in widgets if w["binding"] == "auto")
+    auto_bound = sum(1 for w in widgets if w["binding"] == "auto" and w["bound"])
+    manual = sum(1 for w in widgets if w["binding"] == "manual")
+    no_binding = sum(1 for w in widgets if w["binding"] == "none")
     used = {t["id"] for w in widgets for t in w["bound"]}
     warnings: list[str] = []
     if not tags:
         warnings.append("所选设备下没有点位，整屏会生成但全部为空，生成后到「点位管理」补点位再绑定。")
-    elif bound == 0:
-        warnings.append("没有组件匹配到点位：检查点位名称是否包含 压力/流量/温度/电流 等关键词，或单位是否一致。")
+    elif auto and auto_bound == 0:
+        warnings.append("没有自动组件匹配到点位：检查点位名称是否包含 压力/流量/温度/电流 等关键词，或单位是否一致。")
     return {
         "template": {
             "id": tpl["id"], "name": tpl["name"], "title": tpl.get("title", ""),
@@ -87,7 +92,8 @@ def preview(template_id: str, device_ids: list[int] | None = None) -> dict:
         "screen": {"name": tpl["name"], "title": tpl.get("title") or tpl["name"],
                    "subtitle": tpl.get("subtitle") or ""},
         "widgets": widgets,
-        "stats": {"widgets": len(widgets), "bound": bound, "missing": len(widgets) - bound,
+        "stats": {"widgets": len(widgets), "bound": bound, "auto": auto, "auto_bound": auto_bound,
+                  "missing": auto - auto_bound, "manual": manual, "no_binding": no_binding,
                   "tags_used": len(used), "tags_available": len(tags)},
         "warnings": warnings,
     }

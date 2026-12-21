@@ -50,7 +50,7 @@
         </div>
       </nav>
       <div class="side-foot">
-        <div>v1.5.0 · {{ info.python || '' }}</div>
+        <div>v1.6.0 · {{ info.python || '' }}</div>
         <div>运行 {{ uptimeText }}</div>
       </div>
     </aside>
@@ -227,7 +227,7 @@
           <div class="card">
             <div class="card-hd"><h3>运行环境</h3><span class="hint">排查现场问题时把这几个数发给我即可</span></div>
             <div class="grid3">
-              <div class="field"><label>版本</label><div class="mono">v{{ (diag.system && diag.system.version) || info.version || '1.5.0' }}</div></div>
+              <div class="field"><label>版本</label><div class="mono">v{{ (diag.system && diag.system.version) || info.version || '1.6.0' }}</div></div>
               <div class="field"><label>已运行</label><div class="mono">{{ uptimeOf(diag.system && diag.system.uptime) }}</div></div>
               <div class="field"><label>系统 / Python</label><div class="mono">{{ (diag.system && diag.system.os) || info.os || '—' }} · Python {{ (diag.system && diag.system.python) || info.python || '—' }}</div></div>
               <div class="field"><label>点位总数</label><div class="mono">{{ (diag.system && diag.system.tags) || tags.length }} 个</div></div>
@@ -534,6 +534,8 @@
                 <option value="config">配置</option>
                 <option value="alarm">报警</option>
                 <option value="user">账号</option>
+                <option value="script">脚本</option>
+                <option value="hold">点动</option>
               </select>
               <select v-model="logFilter.username" @change="loadLogs(1)">
                 <option value="">全部用户</option>
@@ -662,7 +664,7 @@
                 </tr>
               </tbody>
             </table>
-            <div class="tip">管理员账号至少保留一个；不能删除自己。写值权限对所有角色开放，每次写值都会记入操作审计表。</div>
+            <div class="tip">管理员账号至少保留一个；不能删除自己。写值按「登录角色 + 点位可写 + 点位写值角色 + 设备在线」共同校验，每次操作都会记入审计。</div>
           </div>
         </div>
 
@@ -717,9 +719,8 @@
               </label>
               <button class="btn sm" @click="runSelftest" :disabled="testingAll">{{ testingAll ? '自检中…' : '驱动自检' }}</button>
             </div>
+            <div class="tip">包含全部画面、点位、脚本、模板与设置；可能含设备/推送密码或 Webhook，请妥善保管，勿上传到公开渠道。</div>
           </div>
-
-          <!-- ---------- 报警推送 ---------- -->
           <div class="card">
             <div class="card-hd">
               <h3>报警推送</h3>
@@ -862,7 +863,7 @@
               <h2>NE-View 数据大屏</h2>
               <p>轻量工业数据大屏 · Web 组态 · 免构建部署</p>
               <div class="chips">
-                <span class="chip on">v{{ info.version || '1.5.0' }}</span>
+                <span class="chip on">v{{ info.version || '1.6.0' }}</span>
                 <span class="chip">Apache-2.0</span>
                 <span class="chip">Python {{ info.python || '3.13' }}</span>
                 <span class="chip">{{ info.os || 'Windows' }}</span>
@@ -1187,9 +1188,9 @@
           <li><b>tag("设备名.点位名")</b> 或 <b>tag("点位名")</b>：读当前值；点位名全项目唯一时可省略设备名</li>
           <li><b>online("设备名")</b>：设备在线返回 true</li>
           <li><b>round(值, 小数位)</b> / <b>abs</b> / <b>min</b> / <b>max</b> / <b>int</b> / <b>float</b> / <b>len</b></li>
-          <li><b>now()</b> 当前时间文本、<b>timestamp()</b> 毫秒时间戳、<b>param("参数")</b> 取页面 URL 参数</li>
+          <li><b>now()</b> 当前时间文本、<b>timestamp()</b> 毫秒时间戳</li>
           <li>运算符：+ - * / %、&gt; &lt; &gt;= &lt;= == !=、&amp;&amp; || !、三元 a ? b : c</li>
-          <li>计算点位可以引用别的计算点位，但不能互相成环；引用的点位没有数据时，这个点位显示「—」</li>
+          <li>计算点位可以引用别的计算点位，但不能互相成环；引用的点位没有数据时，这个点位显示「—」；<b>param()</b> 只用于大屏组件表达式，不能用于全局计算点位</li>
         </ul>
       </div>
       <div class="modal-ft"><button class="btn" @click="exprHelpOpen = false">知道了</button></div>

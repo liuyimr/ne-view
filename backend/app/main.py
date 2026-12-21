@@ -25,7 +25,7 @@ async def lifespan(app: FastAPI):
     engine.runtime.stop()
 
 
-app = FastAPI(title="NE 工业数据大屏", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="NE 工业数据大屏", version="1.6.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

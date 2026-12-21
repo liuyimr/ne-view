@@ -38,6 +38,7 @@
       return {
         screen: {}, widgets: [], tags: [], devices: [], settings: {},
         screens: [], screenId: 1, pagerHidden: false, rotateTimer: null,
+        layoutVersion: null, layoutRefreshing: false,
         values: {}, devState: {}, alarms: {}, buf: {},
         clock: '--:--:--', dateText: '', scale: 1, connected: false, ws: null,
         logoOk: true,
@@ -824,6 +825,20 @@
         const next = Math.round((base + dir * step) * 1e6) / 1e6;
         this.writeDlg.value = String(next);
       },
+      readbackMatches(tag, back, target) {
+        if (back === null || back === undefined) return false;
+        if (this.isBoolTag(tag)) {
+          const truth = (v) => [true, 1, '1', 'true', 'on', 'yes', '开', '是'].includes(
+            typeof v === 'string' ? v.toLowerCase() : v);
+          return truth(back) === truth(target);
+        }
+        const a = Number(back), b = Number(target);
+        if (Number.isFinite(a) && Number.isFinite(b)) {
+          const tolerance = Math.pow(10, -Math.max(0, Number(tag.decimals ?? 2))) / 2;
+          return Math.abs(a - b) <= Math.max(1e-9, tolerance);
+        }
+        return String(back) === String(target);
+      },
       async submitWrite() {
         const dlg = this.writeDlg;
         if (dlg.busy || !dlg.tag) return;
@@ -854,16 +869,19 @@
           dlg.state = 'ok';
           dlg.msg = '已下发，等待 PLC 回读…';
           this.toast(`已下发 ${t.name} = ${value}${t.unit || ''}`, 'ok');
-          const before = this.valOf(t.id);
           setTimeout(() => {
-            const now = this.valOf(t.id);
+            const live = this.valOf(t.id);
+            const now = live === undefined || live === null ? data.readback : live;
             if (dlg.open && dlg.tag && dlg.tag.id === t.id) {
-              if (now === before && !this.isBoolTag(t)) {
-                dlg.msg = '已下发，但数值暂时没有变化（可能被 PLC 程序覆盖或写入地址不对）';
-                dlg.state = '';
-              } else {
+              if (this.readbackMatches(t, now, value)) {
                 dlg.msg = `回读确认：${this.fmt(now, t.decimals ?? 1)} ${t.unit || ''}`;
                 dlg.state = 'ok';
+              } else if (now === undefined || now === null) {
+                dlg.msg = '已下发，但暂未收到回读值，请稍后核对设备状态';
+                dlg.state = '';
+              } else {
+                dlg.msg = `当前回读 ${this.fmt(now, t.decimals ?? 1)}，与目标 ${value} 不一致（可能被 PLC 程序覆盖或写入地址不对）`;
+                dlg.state = '';
               }
             }
           }, 1500);
@@ -1081,6 +1099,7 @@
         this.tags = boot.tags || [];
         this.devices = boot.devices || [];
         this.settings = boot.settings || {};
+        this.layoutVersion = Number(boot.layout_version || 0);
         this.values = boot.values || {};
         this.deviceStateApply({ devices: boot.device_state, stats: {} });
         (boot.alarms || []).forEach((a) => { this.alarms[a.tag_id] = a; });
@@ -1113,6 +1132,31 @@
           url.searchParams.set('p.' + k, String(this.params[k]));
         });
         history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
+      },
+      async reloadLayout(version) {
+        if (this.layoutRefreshing) return;
+        this.layoutRefreshing = true;
+        try {
+          const res = await fetch('/api/monitor/bootstrap?screen_id=' + this.screenId,
+            { headers: this.authHeaders() });
+          if (!res.ok) throw new Error('画面配置刷新失败');
+          const boot = await res.json();
+          this.screen = boot.screen || {};
+          this.widgets = (boot.screen && boot.screen.widgets) || [];
+          this.screens = boot.screens || [];
+          if (this.screen.id) this.screenId = this.screen.id;
+          this.tags = boot.tags || [];
+          this.devices = boot.devices || [];
+          this.settings = boot.settings || {};
+          this.layoutVersion = Number(version || boot.layout_version || 0);
+          this.values = Object.assign({}, this.values, boot.values || {});
+          this.deviceStateApply({ devices: boot.device_state, stats: {} });
+          (boot.alarms || []).forEach((a) => { this.alarms[a.tag_id] = a; });
+          await this.prefill();
+          this.setupRotate();
+          this.toast('画面配置已自动更新', 'ok');
+        } catch (e) { /* 保留当前画面，下一帧配置版本仍会触发重试 */ }
+        finally { this.layoutRefreshing = false; }
       },
       screenLabel(s) { return s.name || ('第 ' + s.id + ' 屏'); },
       setupRotate() {
@@ -1216,6 +1260,10 @@
       },
 
       applySnapshot(snap) {
+        const layoutVersion = Number(snap.layout_version || 0);
+        if (this.layoutVersion !== null && layoutVersion !== this.layoutVersion) {
+          this.reloadLayout(layoutVersion);
+        }
         (snap.values || {}) && Object.entries(snap.values).forEach(([id, v]) => {
           this.values[id] = v;
           const arr = this.buf[id] || (this.buf[id] = []);

@@ -2,13 +2,13 @@
   打包 Windows 便携发行包：dist\ne-view-v<版本>-win64.zip
   用法（在仓库根目录）：
       powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
-      powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1 -Version 1.5.0
+      powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1 -Version 1.6.0
 
   前置条件：仓库根目录已有 runtime\（便携 Python + 依赖）。CI 里由 release.yml 负责生成。
   打包内容：start.bat / install.bat / backend / web / docs / LICENSE 等；排除 data、runtime 之外的开发产物。
 #>
 param(
-    [string]$Version = "1.5.0",
+    [string]$Version = "1.6.0",
     [string]$OutDir = "dist"
 )
 
@@ -40,12 +40,11 @@ try {
         Copy-Item $i -Destination $stage -Recurse -Force
     }
 
-    # 运行时减肥：去掉字节码缓存
-    $rt = Join-Path $stage "runtime"
-    Get-ChildItem $rt -Recurse -Force -Directory |
+    # 发行包减肥：去掉后端与运行时字节码缓存
+    Get-ChildItem $stage -Recurse -Force -Directory |
         Where-Object { $_.Name -eq "__pycache__" } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    Get-ChildItem $rt -Recurse -Force -File -Filter "*.pyc" -ErrorAction SilentlyContinue |
+    Get-ChildItem $stage -Recurse -Force -File -Filter "*.pyc" -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
 
     # 干净的数据目录（首次启动自动建库）

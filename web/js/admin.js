@@ -231,7 +231,7 @@
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       },
       copyVersion() {
-        const text = `NE-View v${this.info.version || '1.5.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
+        const text = `NE-View v${this.info.version || '1.6.0'} | Python ${this.info.python || ''} | ${this.info.os || ''} ${this.info.arch || ''}`;
         const done = () => this.toast('版本信息已复制，反馈问题时请附上', 'ok');
         if (navigator.clipboard && window.isSecureContext) {
           navigator.clipboard.writeText(text).then(done).catch(() => this.toast(text));
@@ -305,6 +305,7 @@
           localStorage.setItem('ned_token', res.token);
           this.toast('登录成功，欢迎 ' + res.username, 'ok');
           await this.loadAll();
+          if (res.default_password) this.toast('安全提醒：仍在使用默认密码，请立即到「系统设置 → 修改密码」更换', 'err');
         } catch (e) {
           this.toast(e.message, 'err');
         } finally {
@@ -967,6 +968,7 @@
             name: this.screen.name || '主屏', title: this.screen.title,
             subtitle: this.screen.subtitle, options: this.screen.options || {}
           });
+          await api.post('/layout/publish', {});
           await this.loadSettings();
           await this.loadScreens();
           this.toast('标题已保存', 'ok');
@@ -998,15 +1000,17 @@
         try {
           if (this.editWidgetId) await api.put('/widgets/' + this.editWidgetId, body);
           else await api.post('/widgets', body);
+          await api.post('/layout/publish', {});
           this.widgetModal = false;
           await this.loadScreen();
-          this.toast('组件已保存，刷新大屏即可看到', 'ok');
+          this.toast('组件已保存，大屏端会自动刷新', 'ok');
         } catch (e) { this.toast(e.message, 'err'); }
       },
       async removeWidget(w) {
         if (!confirm(`删除组件「${w.title}」？`)) return;
         try {
           await api.del('/widgets/' + w.id);
+          await api.post('/layout/publish', {});
           await this.loadScreen();
         } catch (e) { this.toast(e.message, 'err'); }
       },
@@ -1053,7 +1057,7 @@
           this.toast('已导出 CSV（Excel 可直接打开）', 'ok');
         } catch (e) { this.toast(e.message, 'err'); }
       },
-      logKind(k) { return { write: '写值', login: '登录' }[k] || k; },
+      logKind(k) { return { write: '写值', login: '登录', config: '配置', alarm: '报警', user: '账号', script: '脚本', hold: '点动' }[k] || k; },
 
       /* ---------------- 报警 ---------------- */
       async ack(a) {
@@ -1274,7 +1278,8 @@
         try {
           await api.post('/password', { old_password: this.pwd.old_password, new_password: this.pwd.new_password });
           this.pwd = { old_password: '', new_password: '', confirm: '' };
-          this.toast('密码已修改', 'ok');
+          this.toast('密码已修改，旧登录状态已失效，请重新登录', 'ok');
+          this.logout();
         } catch (e) { this.toast(e.message, 'err'); }
       },
       async downloadBackup() {
@@ -1286,6 +1291,7 @@
           a.download = `ned-backup-${new Date().toISOString().slice(0, 10)}.json`;
           a.click();
           URL.revokeObjectURL(a.href);
+          this.toast('备份已下载；其中可能含设备/推送密码，请妥善保管', 'ok');
         } catch (e) { this.toast(e.message, 'err'); }
       },
       restoreBackup(ev) {
@@ -1293,12 +1299,14 @@
         if (!file) return;
         const reader = new FileReader();
         reader.onload = async () => {
-          if (!confirm('导入会覆盖当前全部设备、点位和大屏配置，确定继续？')) return;
+          if (!confirm('导入会覆盖当前全部设备、点位、大屏、脚本、模板和系统设置，确定继续？\n系统会先在本机 data/backups 自动备份当前配置。')) return;
           try {
             const data = JSON.parse(reader.result);
-            await api.post('/restore', data);
+            const res = await api.post('/restore', data);
             await this.loadAll();
-            this.toast('配置已恢复', 'ok');
+            const c = res.counts || {};
+            const suffix = (res.warnings || []).length ? `；${res.warnings.length} 条失效引用已留空/移除` : '';
+            this.toast(`配置已恢复：${c.screens || 0} 屏、${c.tags || 0} 点位、${c.scripts || 0} 脚本${suffix}`, 'ok');
           } catch (e) { this.toast('导入失败：' + e.message, 'err'); }
         };
         reader.readAsText(file);

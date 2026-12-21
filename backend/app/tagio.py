@@ -312,7 +312,7 @@ def device_snapshot(device_id: int) -> dict:
 
 
 def apply_template(payload: dict, device_id: int | None, name_prefix: str = "",
-                   address_from: str = "", address_to: str = "") -> dict:
+                   address_from: str = "", address_to: str = "", normalize_address=None) -> dict:
     """把模板里的点位落到一台设备上；地址支持简单前缀替换（例如 40001 → 41001）。"""
     tags = payload.get("tags") or []
     created = skipped = 0
@@ -333,6 +333,12 @@ def apply_template(payload: dict, device_id: int | None, name_prefix: str = "",
         address = str(t.get("address") or "").strip()
         if address_from and address.startswith(address_from):
             address = address_to + address[len(address_from):]
+        if normalize_address:
+            try:
+                address = normalize_address(device_id, address)
+            except Exception as exc:         # noqa: BLE001
+                errors.append(f"{tname}：{getattr(exc, 'detail', str(exc))}")
+                continue
         name = (name_prefix or "") + tname
         if db.one("SELECT id FROM tags WHERE device_id=? AND name=?", (device_id, name)):
             skipped += 1

@@ -321,6 +321,7 @@
               w.id = r.id;
             }
           }
+          await this.api('/api/layout/publish', { method: 'POST', body: {} });
           this.origIds = new Set(this.widgets.map((w) => w.id));
           this.dirty = false;
           this.past = []; this.future = [];

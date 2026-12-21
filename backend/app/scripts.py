@@ -365,8 +365,15 @@ class ScriptManager:
             "UPDATE scripts SET last_run=?, last_status=?, last_message=?, last_ms=? WHERE id=?",
             (int(time.time()), status, summary, int(ms), sid),
         )
+        username = f"script:{row.get('name', '')}"
+        if ok and not logs:
+            db.oplog(kind="script", username=username, ok=True,
+                     message=f"[脚本 {row.get('name')}] 运行成功：{summary}")
+        for message in logs:
+            db.oplog(kind="script", username=username, ok=ok,
+                     message=f"[脚本 {row.get('name')}] {message}")
         if not ok:
-            db.oplog(kind="script", username=f"script:{row.get('name', '')}", ok=False,
+            db.oplog(kind="script", username=username, ok=False,
                      message=f"[脚本 {row.get('name')}] 运行失败：{error}（触发：{trigger.get('label', '')}）")
         with self.lock:
             cached = self.scripts.get(sid)

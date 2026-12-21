@@ -35,7 +35,7 @@ Python + FastAPI on the back end, plain static Vue 3 + ECharts on the front end 
 
 ### Option A — portable package (recommended, zero dependencies)
 
-1. Download `ne-view-v1.5.0-win64.zip` from [Releases](../../releases/latest) (~28 MB, Python runtime included).
+1. Download `ne-view-v1.6.0-win64.zip` from [Releases](../../releases/latest) (~29 MB, Python runtime included).
 2. Extract the **whole folder** anywhere.
 3. Double-click `start.bat`, then open `http://127.0.0.1:8000/`.
 
@@ -92,7 +92,7 @@ python backend/run.py 8000
 - **Mobile**: the same URL switches to a portrait list view on phones (`?mobile=1` to force), with write, alarm view and acknowledge.
 - **Roles**: admin / engineer / operator, enforced in both menu and API; configuration needs engineer+, user management is admin-only; each screen can also limit its **visible roles**.
 - **Diagnostics**: per-device reads, errors, success rate, average/max latency, last error and database size, with a one-click driver restart.
-- **History**: sampled into SQLite, trend playback in admin (up to 6 curves compared side by side, CSV export), auto-purge by age (180 days default), single-file database.
+- **History**: sampled into SQLite, trend playback in admin (primary tag plus up to 3 comparison tags — 4 curves; the compare API accepts up to 6 tags, with CSV export), auto-purge by age (30 days default, configurable), single-file database.
 
 ![Trend comparison](docs/images/后台-趋势对比.jpg)
 - **Write + audit**: login on the dashboard, write is read back immediately, both success and failure are logged, CSV export.
@@ -168,12 +168,12 @@ Pin one screen on a player with `http://IP:8000/?screen=2`.
 
 1. Mark the tag **writable** in *Tags* (BOOL becomes a switch, numeric becomes a *Set* button). To restrict who may write it, tick the allowed roles — leaving them empty means every signed-in role, and admin can always write.
 2. Log in from the dashboard (optional 30-day remember).
-3. After a write the value is read back; if it did not change you get "maybe overwritten by the PLC program".
+3. The value is read back and compared with the requested target; repeating a write of the same value is still a success, not an error.
 4. If the device is offline / in error / disabled, writes and pulses are rejected with `409` and a reason; a role violation returns `403`. Both are written to the audit table.
 
 ![Write](docs/images/大屏-写值.png)
 
-The audit table (*Admin → Operation log*) stores login success/failure, write success and write failure (with reason): user, IP, tag, device, value written, value read back, timestamp. 180-day retention, filters, UTF-8 BOM CSV export.
+The audit table (*Admin → Operation log*) stores login success/failure, writes and event actions, pulse/hold operations, script runs and configuration changes: user, IP, tag, device, value written, value read back, timestamp and message. 180-day retention, filters, UTF-8 BOM CSV export. Both viewing and export require engineer or admin.
 
 ![Audit log](docs/images/后台-操作日志.png)
 
@@ -187,7 +187,7 @@ The audit table (*Admin → Operation log*) stores login success/failure, write 
 | engineer | devices / tags / screens / settings, restart drivers, write | the usual commissioning account |
 | operator | view dashboard, alarms, history, write | menus and APIs both restricted, configuration is blocked |
 
-*Admin → Users* lets you add accounts, change roles and reset passwords. Menus are hidden by role **and** the API checks again (`403`), so it is not just a UI curtain. Change `admin/admin123` before going live.
+*Admin → Users* lets you add accounts, change roles and reset passwords, and shows each account's last login. Menus are hidden by role **and** the API checks again (`403`), so it is not just a UI curtain. Deleting an account, changing its role or resetting its password revokes its old tokens immediately; changing your own password requires a new login. Change `admin/admin123` before going live — a reminder is shown while the default password is still in use.
 
 ### Widget events (click / press / release)
 
@@ -271,7 +271,7 @@ round(0.85 - tag("Air compressor 2 · FX5U.Discharge pressure"), 3)          pre
 tag("Line1 · S7-1500.Spindle speed") > 0 && online("Line1 · S7-1500") ? "Run" : "Stop"
 ```
 
-- Same syntax as widget expressions, plus `param("key")` for screen parameters and `read/online` for live state; text results are fine too.
+- The shared whitelist parser supports `tag("Device.Tag")`, `online()` and common maths functions. `param()` is only for dashboard widget expressions, **not global calculated tags**, which have no page context. Text results are supported.
 - The engine recomputes every 0.5 s in dependency order, so A → B → C chains resolve automatically and a **circular reference is reported as an error**.
 - The editor's **Validate** button shows where a syntax error is, which tags the formula references and whether they are online; the **Formula** help popup has five one-click examples.
 - Formulas are capped at 500 characters and evaluated by a whitelist interpreter — never `eval`.
@@ -307,16 +307,19 @@ if t > 75:
 ne-view\
 ├─ start.bat / install.bat        launcher / environment check
 ├─ runtime\                       portable Python 3.13 (release package only, not in git)
-├─ backend\                       run.py, selftest.py, app\ (main/api/engine/events/scripts/wizard/templates/db/security/drivers
-│                                 + calc / tagio / notify)
+├─ backend\                       run.py, selftest.py (8 protocol checks), regression.py (15 isolated HTTP checks),
+│                                 app\ (main/api/engine/events/scripts/wizard/templates/db/security/drivers + calc/tagio/notify)
 ├─ web\                           static front end (index / editor / admin), vendor\, img\
 ├─ data\                          runtime data (auto-created, not in git)
 │  ├─ ned.db                      config + history + alarms + audit
-│  └─ secret.key                  token signing key (generated on first run)
+│  ├─ secret.key                  token signing key (generated on first run)
+│  └─ backups\                    automatic pre-restore JSON backups
 └─ docs\                          integration notes and screenshots
 ```
 
-Everything lives in `data/ned.db` — **copy the folder and you have migrated**. Config-only JSON export/import is in *Settings*.
+Everything lives in `data/ned.db` — **copy the whole folder for a full migration**, including the signing key and pre-restore backups. *Settings → Backup & restore* exports config JSON v2 containing all screens, widgets, devices, physical/calculated tags, scripts, custom tag templates and system settings. Users, history, alarms and operation logs are excluded. Restore first saves the current config, then replaces it in one transaction; failure rolls everything back, and new IDs are remapped through widget bindings, faceplate slots and event actions.
+
+> **Keep backup files private**: config JSON may contain device/OPC UA passwords, SMTP passwords, WeCom/DingTalk webhooks or signing secrets. Do not upload it to public issues, shared drives or source control. Dashboards already open in a browser hot-reload after editor/admin layout saves; no manual refresh is needed.
 
 ## 8. Configuration
 
@@ -342,7 +345,7 @@ Port: `start.bat 8080`. Environment variables (all optional):
 | Bars on the sides of the screen | Designed for 1920×1080 and scaled proportionally; use 1920×1080 + F11 |
 | No alarm sound or speech | Browsers only allow audio after the page has been clicked once; speech also needs the **Voice** button in the header; shelved and acknowledged alarms stay silent |
 | Hold output does not drop on release | The server writes 0 within 2.5 s; if it keeps output for 60 s, a reverse proxy is probably buffering the heartbeat `POST` |
-| Forgot the password | Stop the service, delete the row in the `users` table, restart to recreate the default account |
+| Forgot the password | Prefer another admin's *Users → Reset password*. If no admin can sign in, stop the service, back up the whole `data` folder, clear the `users` table with a SQLite tool, restart to recreate the default admin, then change its password immediately |
 
 ## 10. Contributing
 
